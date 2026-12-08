@@ -18,7 +18,7 @@ import {
   User,
   Role,
 } from '../types';
-import { hasPermission, Permission } from '../utils/rbac';
+import { hasPermission, Permission, canValidateRecords } from '../utils/rbac';
 import {
   isSameLocationHierarchy,
   normalizeLocationPart,
@@ -63,6 +63,17 @@ export function mapProfileRow(row: any): User {
     role: row.role as Role,
     organizationId: row.organization_id || undefined,
     isActive: row.is_active !== false,
+    avatarUrl: row.avatar_url || undefined,
+    contactPhone: row.contact_phone || undefined,
+    organizationName: row.organization_name || undefined,
+    positionTitle: row.position_title || undefined,
+    lguOffice: row.lgu_office || undefined,
+    assignedScope: row.assigned_scope || undefined,
+    validationAuthority:
+      row.role === Role.COORDINATOR
+        ? row.validation_authority === true
+        : false,
+    lastLoginAt: row.last_login_at || undefined,
   };
 }
 
@@ -433,6 +444,63 @@ export async function fetchUserProfileFromSupabase(
   return null;
 }
 
+export interface ProfileUpdateInput {
+  name?: string;
+  contactPhone?: string;
+  organizationName?: string;
+  positionTitle?: string;
+  avatarUrl?: string;
+}
+
+export async function updateOwnProfileInSupabase(
+  userId: string,
+  updates: ProfileUpdateInput
+): Promise<User> {
+  const client = getSupabaseClient();
+  const { data, error } = await client.rpc('update_own_profile', {
+    p_name: updates.name ?? null,
+    p_contact_phone: updates.contactPhone ?? null,
+    p_organization_name: updates.organizationName ?? null,
+    p_position_title: updates.positionTitle ?? null,
+    p_avatar_url: updates.avatarUrl ?? null,
+  });
+
+  if (!error && data) {
+    return mapProfileRow(data);
+  }
+
+  // Fallback direct RLS-protected update on permitted personal fields only
+  const payload: Record<string, any> = { updated_at: new Date().toISOString() };
+  if (updates.name !== undefined) payload.name = updates.name.trim();
+  if (updates.contactPhone !== undefined) payload.contact_phone = updates.contactPhone.trim() || null;
+  if (updates.organizationName !== undefined) payload.organization_name = updates.organizationName.trim() || null;
+  if (updates.positionTitle !== undefined) payload.position_title = updates.positionTitle.trim() || null;
+  if (updates.avatarUrl !== undefined) payload.avatar_url = updates.avatarUrl || null;
+
+  const { data: row, error: updateErr } = await client
+    .from('profiles')
+    .update(payload)
+    .eq('id', userId)
+    .select('*')
+    .single();
+
+  if (updateErr) {
+    throw new Error(updateErr.message || 'Failed to update profile details.');
+  }
+  return mapProfileRow(row);
+}
+
+export async function recordUserLoginInSupabase(): Promise<string | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data, error } = await supabase.rpc('record_user_login');
+    if (error) return null;
+    return data ? String(data) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function createLocationInSupabase(
   location: Omit<Location, 'id'> & { id?: string },
   user?: User
@@ -720,8 +788,10 @@ export async function submitValidationInSupabase(
   validationNotes: string,
   user: User
 ): Promise<ValidationRecord> {
-  if (!hasPermission(user.role, Permission.VALIDATE_BIOMASS_RECORD)) {
-    throw new Error('Unauthorized: Only LGU Biomass Information Coordinators may validate biomass records.');
+  if (!canValidateRecords(user)) {
+    throw new Error(
+      'Unauthorized: Validation requires an active LGU Biomass Coordinator account with explicit validation authority.'
+    );
   }
 
   const client = getSupabaseClient();
@@ -848,49 +918,22 @@ export async function updateInquiryStatusInSupabase(
 }
 
 export async function updateUserRoleInSupabase(
-  email: string,
-  newRole: Role,
-  organizationId?: string,
-  actor?: User
+  _email: string,
+  _newRole: Role,
+  _organizationId?: string,
+  _actor?: User
 ): Promise<User> {
-  if (actor && !hasPermission(actor.role, Permission.MANAGE_USERS)) {
-    throw new Error('Unauthorized: Only Administrators may assign user roles.');
-  }
-
-  const client = getSupabaseClient();
-
-  const { data, error } = await client.rpc('admin_assign_user_role', {
-    p_email: email,
-    p_role: newRole,
-    p_organization_id: organizationId || null,
-  });
-
-  if (error) {
-    throw new Error(error.message || 'Failed to update user role.');
-  }
-
-  return mapProfileRow(data);
+  throw new Error(
+    'In-app user role administration has been retired. Role assignments are managed strictly through controlled database administration.'
+  );
 }
 
 export async function setUserActiveStatusInSupabase(
-  email: string,
-  isActive: boolean,
-  actor?: User
+  _email: string,
+  _isActive: boolean,
+  _actor?: User
 ): Promise<User> {
-  if (actor && !hasPermission(actor.role, Permission.MANAGE_USERS)) {
-    throw new Error('Unauthorized: Only Administrators may activate or deactivate user accounts.');
-  }
-
-  const client = getSupabaseClient();
-
-  const { data, error } = await client.rpc('admin_set_user_active_status', {
-    p_email: email,
-    p_is_active: isActive,
-  });
-
-  if (error) {
-    throw new Error(error.message || 'Failed to update account status.');
-  }
-
-  return mapProfileRow(data);
+  throw new Error(
+    'In-app account activation controls have been retired. Account status changes are managed strictly through controlled database administration.'
+  );
 }

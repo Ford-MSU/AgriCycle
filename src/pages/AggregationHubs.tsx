@@ -1,15 +1,31 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
-import { RecordStatus, Role, AggregationGroup, AggregationStatus } from '../types';
+import { PageHeader } from '../components/ui/PageHeader';
+import { AlertBanner } from '../components/ui/AlertBanner';
+import { EmptyState } from '../components/ui/EmptyState';
+import { LoadingState } from '../components/ui/LoadingState';
+import { Role, AggregationGroup, AggregationStatus, BiomassRecord } from '../types';
 import { useAuth } from '../store/AuthContext';
 import { useData } from '../store/DataContext';
 import { hasPermission, Permission } from '../utils/rbac';
+import {
+  deriveAggregationGroupMonitoring,
+  evaluateAggregationCompatibility,
+  evaluateRecordEligibility,
+  NOT_ESTABLISHED_QTY_EXPLANATION,
+} from '../utils/biomassRules';
 import { formatLocationHierarchy, formatShortLocation } from '../utils/philippineLocations';
-import { Plus, Info, MapPin, ArrowLeft, AlertTriangle, Lock, Eye } from 'lucide-react';
+import { Plus, MapPin, ArrowLeft, Lock, CheckCircle2, AlertTriangle, Layers } from 'lucide-react';
 import { format } from 'date-fns';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+
+const formatSafeDate = (iso?: string, fallback = 'Flexible') => {
+  if (!iso) return fallback;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? fallback : format(d, 'MMM d, yyyy');
+};
 
 const formatSafeShortDate = (iso?: string, fallback = 'Flexible') => {
   if (!iso) return fallback;
@@ -29,16 +45,17 @@ export const AggregationHubs: React.FC = () => {
     getRecord,
     getSource,
     getLocation,
-    getOrganization,
     getAggregationGroup,
     getAggregationMembers,
     addAggregationGroup,
   } = useData();
 
-  const [view, setView] = useState<'LIST' | 'CREATE' | 'DETAIL'>('LIST');
-  const [selectedGroup, setSelectedGroup] = useState<AggregationGroup | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const groupIdParam = searchParams.get('groupId');
+  const [view, setView] = useState<'LIST' | 'CREATE' | 'DETAIL'>(groupIdParam ? 'DETAIL' : 'LIST');
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(groupIdParam);
 
-  // Form State
+  // Create Form State
   const [formBiomassType, setFormBiomassType] = useState('');
   const [formName, setFormName] = useState('');
   const [formNotes, setFormNotes] = useState('');
@@ -46,71 +63,71 @@ export const AggregationHubs: React.FC = () => {
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const selectedGroup: AggregationGroup | null = selectedGroupId
+    ? getAggregationGroup(selectedGroupId) || null
+    : null;
+
+  const groupMonitoringMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof deriveAggregationGroupMonitoring>>();
+    aggregationGroups.forEach((group) => {
+      const members = getAggregationMembers(group.id);
+      const memberRecords = members
+        .map((m) => getRecord(m.biomassRecordId))
+        .filter((r): r is BiomassRecord => Boolean(r));
+      map.set(group.id, deriveAggregationGroupMonitoring(group, memberRecords, referenceData));
+    });
+    return map;
+  }, [aggregationGroups, referenceData, getAggregationMembers, getRecord]);
+
+  // Live mandatory compatibility evaluation for Creation flow (Prompt 9B)
+  const selectedRecordObjects = useMemo(
+    () =>
+      selectedMembers
+        .map((id) => getRecord(id))
+        .filter((r): r is BiomassRecord => Boolean(r)),
+    [selectedMembers, getRecord]
+  );
+
+  const creationCompatibility = useMemo(
+    () => evaluateAggregationCompatibility(selectedRecordObjects, referenceData),
+    [selectedRecordObjects, referenceData]
+  );
+
   if (!user) return null;
 
   const canCreateGroup = hasPermission(user.role, Permission.CREATE_AGGREGATION_GROUP);
-  const isPlanningReadOnly = user.role === Role.LGU;
+  const isBuyer = user.role === Role.BUYER;
 
-  // Coordinators and Planning Users view all information-based aggregation groups; Buyers only active ones.
-  let visibleGroups = aggregationGroups;
-  if (user.role === Role.BUYER) {
-    visibleGroups = visibleGroups.filter((g) => g.status === AggregationStatus.ACTIVE);
-  }
-
-  const getGroupTotals = (groupId: string) => {
-    const members = getAggregationMembers(groupId);
-    let total = 0;
-    let unit = '';
-    let isMixed = false;
-    let validCount = 0;
-
-    members.forEach((m) => {
-      const record = getRecord(m.biomassRecordId);
-      if (record && record.status === RecordStatus.VALIDATED) {
-        validCount++;
-        const recordUnit = referenceData.find((r) => r.id === record.originalUnit)?.label || '';
-        if (!unit) {
-          unit = recordUnit;
-        } else if (unit !== recordUnit) {
-          isMixed = true;
-        }
-        total += record.remainingQuantity !== undefined ? record.remainingQuantity : record.quantity;
-      }
-    });
-
-    return {
-      total,
-      unit: isMixed ? 'Mixed Units' : unit,
-      isMixed,
-      memberCount: members.length,
-      validCount,
-    };
-  };
+  // Coordinators view all groups; Buyers only view Active eligible groups with valid consolidated totals
+  const visibleGroups = aggregationGroups.filter((g) => {
+    if (!isBuyer) return true;
+    const mon = groupMonitoringMap.get(g.id);
+    return (
+      g.status === AggregationStatus.ACTIVE &&
+      mon?.monitoringStatus === 'Active' &&
+      mon.currentEligibleTotal !== null &&
+      mon.currentEligibleTotal > 0
+    );
+  });
 
   const handleCreateSubmit = async () => {
     setFormError('');
     if (!canCreateGroup) {
-      setFormError('Unauthorized: Only LGU Biomass Information Coordinators may create aggregation groups.');
+      setFormError('Unauthorized: Only LGU Biomass Coordinators may create aggregation groups.');
       return;
     }
 
     if (!formBiomassType || !formName.trim() || selectedMembers.length === 0) {
-      setFormError('Please complete Group Name, Biomass Type, and select at least one eligible member record.');
+      setFormError(
+        'Please enter a Group Name, select a Biomass Type, and choose at least one compatible validated record.'
+      );
       return;
     }
 
-    let unit = '';
-    let isMixed = false;
-    selectedMembers.forEach((id) => {
-      const rec = getRecord(id);
-      if (rec) {
-        if (!unit) unit = rec.originalUnit;
-        else if (unit !== rec.originalUnit) isMixed = true;
-      }
-    });
-
-    if (isMixed) {
-      setFormError('Cannot create group with mixed units. Please select records with identical units.');
+    if (!creationCompatibility.isCompatible) {
+      setFormError(
+        `Mandatory compatibility check failed: ${creationCompatibility.reasons.join(' ')}`
+      );
       return;
     }
 
@@ -136,111 +153,136 @@ export const AggregationHubs: React.FC = () => {
   };
 
   const renderList = () => (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900 tracking-tight">
-            {isPlanningReadOnly ? 'Biomass Availability & Aggregation Summaries' : 'Biomass Aggregation'}
-          </h2>
-          <p className="text-sm text-agri-earth-500 mt-1">
-            Information-based coordination of compatible validated biomass records across sources.
-          </p>
-        </div>
-        {canCreateGroup && (
-          <Button icon={<Plus size={18} />} onClick={() => setView('CREATE')}>
-            Create Aggregation Group
-          </Button>
-        )}
-      </div>
+    <div className="space-y-6 max-w-7xl mx-auto">
+      <PageHeader
+        title="Biomass Aggregation"
+        subtitle="Information-based consolidation of compatible validated biomass records across sources without physical warehousing."
+        actions={
+          canCreateGroup ? (
+            <Button size="sm" icon={<Plus size={16} />} onClick={() => setView('CREATE')}>
+              Create Aggregation Group
+            </Button>
+          ) : undefined
+        }
+      />
 
-      {isPlanningReadOnly && (
-        <div className="bg-blue-50 border border-blue-200 rounded-lg p-3.5 flex gap-3 text-blue-900 text-sm">
-          <Eye className="shrink-0 mt-0.5 text-blue-700" size={18} />
-          <p>
-            <strong>Read-Only Planning View:</strong> Aggregation group creation and editing are managed exclusively by LGU Biomass Information Coordinators.
-          </p>
-        </div>
-      )}
+      <AlertBanner variant="info" title="Information-Level Consolidation Only">
+        Totals shown reflect dynamically monitored compatible records without double counting. Aggregation groups do not represent physically collected, transported, or stored hub inventory.
+      </AlertBanner>
 
-      <div className="bg-blue-50 border border-blue-100 rounded-lg p-4 flex gap-3 text-blue-800 text-sm">
-        <Info className="shrink-0 mt-0.5 text-blue-500" size={18} />
-        <p>
-          <strong>Information-Level Aggregation:</strong> Totals shown are aggregated from current eligible member
-          records without double counting. This does <em>not</em> represent physically collected, transported, or
-          warehoused biomass inventory.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {isLoading && visibleGroups.length === 0 ? (
-          <div className="col-span-full py-12 text-center text-gray-500 bg-gray-50 rounded-lg border border-gray-100">
-            Loading aggregation groups...
-          </div>
-        ) : visibleGroups.length === 0 ? (
-          <div className="col-span-full py-12 text-center text-gray-500 bg-gray-50 rounded-lg border border-gray-100 border-dashed">
-            No aggregation groups found.
-          </div>
-        ) : (
-          visibleGroups.map((group) => {
-            const biomassType = referenceData.find((r) => r.id === group.biomassTypeId)?.label;
-            const legacyHub = group.hubId ? getOrganization(group.hubId)?.name : undefined;
-            const totals = getGroupTotals(group.id);
+      {isLoading && visibleGroups.length === 0 ? (
+        <LoadingState label="Loading aggregation summaries..." />
+      ) : visibleGroups.length === 0 ? (
+        <EmptyState
+          icon={<Layers size={22} />}
+          title="No aggregation groups found"
+          description={
+            isBuyer
+              ? 'No eligible consolidated biomass summaries are currently active for inquiry.'
+              : 'Create an information-based aggregation group from compatible validated biomass records.'
+          }
+          action={
+            canCreateGroup ? (
+              <Button size="sm" onClick={() => setView('CREATE')}>
+                Create Aggregation Group
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {visibleGroups.map((group) => {
+            const biomassType =
+              referenceData.find((r) => r.id === group.biomassTypeId)?.label || 'Biomass';
+            const mon = groupMonitoringMap.get(group.id);
+            const forms = Array.from(
+              new Set(
+                (mon?.memberAnalyses || [])
+                  .map((a) => a.record.biomassForm)
+                  .filter(Boolean) as string[]
+              )
+            );
+            const formSuffix = forms.length === 1 ? ` (${forms[0]})` : '';
+            const statusBadgeVal =
+              mon?.monitoringStatus === 'Active'
+                ? 'Active'
+                : mon?.monitoringStatus === 'Needs Review'
+                ? 'Requires Update'
+                : 'Unavailable';
 
             return (
-              <Card key={group.id} className="hover:shadow-md transition-shadow">
-                <CardContent className="p-5">
-                  <div className="flex justify-between items-start mb-3">
-                    <span className="text-xs font-semibold px-2 py-1 bg-gray-100 text-gray-600 rounded">
-                      {group.id}
-                    </span>
-                    <span
-                      className={`text-xs font-semibold px-2 py-1 rounded ${
-                        group.status === AggregationStatus.ACTIVE
-                          ? 'bg-agri-green-100 text-agri-green-800'
-                          : group.status === AggregationStatus.STALE
-                          ? 'bg-purple-100 text-purple-800'
-                          : group.status === AggregationStatus.NEEDS_UPDATE
-                          ? 'bg-yellow-100 text-yellow-800'
-                          : 'bg-gray-100 text-gray-800'
-                      }`}
-                    >
-                      {group.status}
-                    </span>
+              <Card key={group.id} className="hover:border-[#C3DFC8] transition-colors flex flex-col">
+                <CardContent className="p-5 flex-1 flex flex-col justify-between space-y-4">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold px-2 py-0.5 bg-[#F7FAF7] border border-[#E2EAE3] text-[#64756A] rounded-md tabular-nums">
+                        {group.id}
+                      </span>
+                      <StatusBadge status={statusBadgeVal} />
+                    </div>
+
+                    <div>
+                      <h3 className="font-bold text-[#1E3328] text-base leading-snug">
+                        {group.name}
+                      </h3>
+                      <p className="text-xs text-[#64756A] mt-0.5">
+                        {biomassType}
+                        {formSuffix}
+                      </p>
+                    </div>
+
+                    <div className="bg-[#F7FAF7] border border-[#E2EAE3] rounded-lg p-3 space-y-1.5 text-xs">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-[#64756A]">Member Records:</span>
+                        <span className="font-semibold text-[#1E3328] tabular-nums">
+                          {mon?.memberAnalyses.length || 0}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-[#64756A]">Consolidated Quantity:</span>
+                        <span className="font-bold text-[#146B4A] tabular-nums">
+                          {mon?.currentEligibleTotal !== null && mon?.currentEligibleTotal !== undefined
+                            ? `${mon.currentEligibleTotal.toLocaleString()} ${mon.unitLabel}`
+                            : 'Not Established'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-[#64756A]">Unit:</span>
+                        <span className="font-medium text-[#1E3328]">
+                          {mon?.unitLabel || 'Not Established'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-[#64756A]">Reporting Period:</span>
+                        <span className="font-medium text-[#1E3328] tabular-nums text-right">
+                          {mon?.reportingPeriodLabel || 'Not specified'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {mon?.statusReason && mon.monitoringStatus !== 'Active' && (
+                      <p className="text-[11px] text-amber-800 bg-amber-50 p-2 rounded-md border border-amber-200">
+                        {mon.statusReason}
+                      </p>
+                    )}
                   </div>
 
-                  <h3 className="font-bold text-gray-900 text-lg mb-1">{group.name}</h3>
-                  <p className="text-sm text-agri-earth-600 mb-4">
-                    {biomassType} &bull; {legacyHub || 'Information-Based Consolidation'}
-                  </p>
-
-                  <div className="bg-gray-50 rounded-md p-3 mb-4 space-y-2">
-                    <div className="flex justify-between text-sm">
-                      <span className="text-gray-500">Member Sources:</span>
-                      <span className="font-medium text-gray-900">
-                        {totals.memberCount} ({totals.validCount} Validated)
-                      </span>
-                    </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-gray-500">Eligible Total:</span>
-                      <span className="font-semibold text-agri-green-700">
-                        {totals.isMixed ? 'Mixed Units' : `${totals.total.toLocaleString()} ${totals.unit}`}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex justify-between items-center gap-2">
-                    <p className="text-xs text-gray-400">Updated {format(new Date(group.updatedAt), 'MMM d')}</p>
-                    <div className="flex gap-2">
+                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#E2EAE3]">
+                    <span className="text-[11px] text-[#64756A] tabular-nums">
+                      Updated {formatSafeShortDate(group.updatedAt)}
+                    </span>
+                    <div className="flex items-center gap-2">
                       <Link to={`/map?groupId=${group.id}`}>
-                        <Button variant="outline" size="sm" icon={<MapPin size={14} />}>
+                        <Button variant="outline" size="sm" icon={<MapPin size={13} />}>
                           Map
                         </Button>
                       </Link>
                       <Button
                         size="sm"
                         onClick={() => {
-                          setSelectedGroup(group);
+                          setSelectedGroupId(group.id);
                           setView('DETAIL');
+                          setSearchParams({ groupId: group.id }, { replace: true });
                         }}
                       >
                         Details
@@ -250,9 +292,9 @@ export const AggregationHubs: React.FC = () => {
                 </CardContent>
               </Card>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
     </div>
   );
 
@@ -268,12 +310,15 @@ export const AggregationHubs: React.FC = () => {
         activeMemberMap.set(m.biomassRecordId, { groupId: m.groupId, addedAt: m.addedAt });
       });
 
-    const eligibleRecords = records.filter(
-      (r) =>
-        r.status === RecordStatus.VALIDATED &&
-        (!formBiomassType || r.biomassTypeId === formBiomassType) &&
-        !activeMemberMap.has(r.id)
+    const candidateRecords = records.filter(
+      (r) => (!formBiomassType || r.biomassTypeId === formBiomassType) && !activeMemberMap.has(r.id)
     );
+
+    const eligibleUnaggregated = candidateRecords.filter((rec) => {
+      const src = getSource(rec.sourceId);
+      const loc = src ? getLocation(src.locationId) : getLocation(rec.locationId);
+      return evaluateRecordEligibility(rec, referenceData, src, loc).isBuyerEligible;
+    });
 
     const aggregatedRecords = records.filter(
       (r) => (!formBiomassType || r.biomassTypeId === formBiomassType) && activeMemberMap.has(r.id)
@@ -281,52 +326,54 @@ export const AggregationHubs: React.FC = () => {
 
     return (
       <div className="space-y-6 max-w-4xl mx-auto">
-        <div className="flex items-center gap-4">
-          <button
+        <div className="flex items-center gap-3">
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => {
               setView('LIST');
               setFormError('');
             }}
-            className="p-2 -ml-2 text-gray-400 hover:text-gray-900 hover:bg-gray-100 rounded-full transition-colors"
+            aria-label="Back to aggregation list"
           >
-            <ArrowLeft size={20} />
-          </button>
+            <ArrowLeft size={18} />
+          </Button>
           <div>
-            <h2 className="text-2xl font-bold text-gray-900 tracking-tight">Create Information Aggregation Group</h2>
-            <p className="text-sm text-agri-earth-500 mt-1">
-              Consolidate compatible validated records into an information-based group without physical warehousing.
+            <h1 className="text-2xl font-bold text-[#1E3328] tracking-tight">
+              Create Biomass Aggregation Group
+            </h1>
+            <p className="text-sm text-[#64756A] mt-0.5">
+              Separate mandatory mathematical compatibility checks from descriptive source logistics.
             </p>
           </div>
         </div>
 
-        {formError && (
-          <div className="bg-red-50 text-red-600 p-4 rounded-lg text-sm flex items-center gap-2 border border-red-200">
-            <AlertTriangle size={18} /> {formError}
-          </div>
-        )}
+        {formError && <AlertBanner variant="error">{formError}</AlertBanner>}
 
         <Card>
-          <CardHeader>
-            <CardTitle>1. Grouping Criteria</CardTitle>
+          <CardHeader className="border-b border-[#E2EAE3] bg-[#F7FAF7] pb-3">
+            <CardTitle className="text-base">1. Group Definition</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="p-5 space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Group Name *</label>
+                <label className="block text-sm font-medium text-[#1E3328] mb-1">
+                  Group Name <span className="text-red-600">*</span>
+                </label>
                 <input
                   type="text"
-                  className="w-full p-2 border border-gray-200 rounded-lg text-sm focus:ring-agri-green-500 focus:border-agri-green-500"
-                  placeholder="e.g. Regional Rice Husk Consolidation Batch A"
+                  className="w-full h-10 px-3 border border-[#E2EAE3] rounded-lg text-sm bg-white text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
+                  placeholder="e.g. Agusan Norte Rice Husk Batch A"
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Biomass Type (Filters eligible records) *
+                <label className="block text-sm font-medium text-[#1E3328] mb-1">
+                  Biomass Type <span className="text-red-600">*</span>
                 </label>
                 <select
-                  className="w-full p-2 border border-gray-200 rounded-lg text-sm focus:ring-agri-green-500 focus:border-agri-green-500 bg-white"
+                  className="w-full h-10 px-3 border border-[#E2EAE3] rounded-lg text-sm bg-white text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
                   value={formBiomassType}
                   onChange={(e) => {
                     setFormBiomassType(e.target.value);
@@ -342,11 +389,13 @@ export const AggregationHubs: React.FC = () => {
                 </select>
               </div>
               <div className="md:col-span-2">
-                <label className="block text-sm font-medium text-gray-700 mb-1">Coordination Notes (Optional)</label>
+                <label className="block text-sm font-medium text-[#1E3328] mb-1">
+                  Coordination Notes (Optional)
+                </label>
                 <input
                   type="text"
-                  className="w-full p-2 border border-gray-200 rounded-lg text-sm focus:ring-agri-green-500 focus:border-agri-green-500"
-                  placeholder="e.g. Consolidated validated rice husk sources across participating barangays"
+                  className="w-full h-10 px-3 border border-[#E2EAE3] rounded-lg text-sm bg-white text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
+                  placeholder="Optional administrative summary for Coordinator & Buyer reference"
                   value={formNotes}
                   onChange={(e) => setFormNotes(e.target.value)}
                 />
@@ -355,68 +404,148 @@ export const AggregationHubs: React.FC = () => {
           </CardContent>
         </Card>
 
+        {/* Mandatory Compatibility Summary */}
+        {selectedMembers.length > 0 && (
+          <Card
+            className={
+              creationCompatibility.isCompatible
+                ? 'border-[#C3DFC8] bg-[#EAF4EC]/50'
+                : 'border-amber-200 bg-amber-50/50'
+            }
+          >
+            <CardContent className="p-4 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-[#1E3328] flex items-center gap-1.5">
+                  {creationCompatibility.isCompatible ? (
+                    <CheckCircle2 size={15} className="text-[#006B45]" />
+                  ) : (
+                    <AlertTriangle size={15} className="text-amber-700" />
+                  )}
+                  Mandatory Compatibility Check ({selectedMembers.length} Selected)
+                </span>
+                <span className="font-bold text-[#146B4A] tabular-nums">
+                  {creationCompatibility.isCompatible &&
+                  creationCompatibility.totalRemainingQuantity !== null
+                    ? `${creationCompatibility.totalRemainingQuantity.toLocaleString()} ${
+                        creationCompatibility.canonicalUnitLabel
+                      }`
+                    : 'Not Established'}
+                </span>
+              </div>
+              {!creationCompatibility.isCompatible ? (
+                <ul className="list-disc pl-5 text-amber-900 space-y-0.5">
+                  {creationCompatibility.reasons.map((r, idx) => (
+                    <li key={idx}>{r}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[#146B4A]">
+                  Selected records share compatible biomass type/form, measurement unit, reporting basis, reference period, and current validated eligibility.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between">
+          <CardHeader className="border-b border-[#E2EAE3] bg-[#F7FAF7] pb-3">
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <CardTitle>2. Select Eligible Members</CardTitle>
-                <CardDescription>
-                  Only VALIDATED, unaggregated records matching the selected Biomass Type are selectable.
+                <CardTitle className="text-base">
+                  2. Select Compatible Validated Member Records
+                </CardTitle>
+                <CardDescription className="text-xs text-[#64756A]">
+                  Mandatory compatibility (type, unit, basis, period, currency) governs numeric summation; descriptive logistics are displayed alongside for context.
                 </CardDescription>
               </div>
-              <span className="text-xs font-semibold px-2 py-0.5 bg-agri-green-100 text-agri-green-800 rounded-full">
-                {eligibleRecords.length} Available
+              <span className="text-xs font-semibold px-2.5 py-0.5 bg-[#EAF5EF] text-[#146B4A] border border-[#C3DFC8] rounded-md tabular-nums">
+                {eligibleUnaggregated.length} Eligible
               </span>
             </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="p-5">
             {!formBiomassType ? (
-              <p className="text-sm text-gray-500 py-4 text-center">Please select a Biomass Type above.</p>
-            ) : eligibleRecords.length === 0 ? (
-              <p className="text-sm text-gray-500 py-4 text-center">
-                No unaggregated validated records found for this type.
+              <p className="text-sm text-[#64756A] py-4 text-center">
+                Select a Biomass Type above to inspect eligible unaggregated records.
+              </p>
+            ) : eligibleUnaggregated.length === 0 ? (
+              <p className="text-sm text-[#64756A] py-4 text-center">
+                No currently eligible, unaggregated validated records found for this Biomass Type.
               </p>
             ) : (
-              <div className="space-y-2">
-                {eligibleRecords.map((record) => {
+              <div className="space-y-2.5">
+                {eligibleUnaggregated.map((record) => {
                   const source = getSource(record.sourceId);
-                  const location = source ? getLocation(source.locationId) : getLocation(record.locationId);
-                  const unit = referenceData.find((u) => u.id === record.originalUnit)?.label;
+                  const location = source
+                    ? getLocation(source.locationId)
+                    : getLocation(record.locationId);
+                  const ev = evaluateRecordEligibility(record, referenceData, source, location);
                   const isSelected = selectedMembers.includes(record.id);
-                  const availQty = record.remainingQuantity !== undefined ? record.remainingQuantity : record.quantity;
 
                   return (
                     <label
                       key={record.id}
-                      className={`flex items-start gap-3 p-3 border rounded-lg cursor-pointer transition-colors ${
-                        isSelected ? 'border-agri-green-500 bg-agri-green-50' : 'border-gray-200 hover:bg-gray-50'
+                      className={`flex items-start gap-3 p-3.5 border rounded-xl cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'border-[#006B45] bg-[#EAF4EC]/50'
+                          : 'border-[#E2EAE3] hover:bg-[#F7FAF7]'
                       }`}
                     >
                       <input
                         type="checkbox"
-                        className="mt-1 shrink-0 text-agri-green-600 focus:ring-agri-green-500"
+                        className="mt-1 shrink-0 rounded text-[#006B45] focus:ring-[#006B45]"
                         checked={isSelected}
                         onChange={(e) => {
                           if (e.target.checked) setSelectedMembers([...selectedMembers, record.id]);
                           else setSelectedMembers(selectedMembers.filter((id) => id !== record.id));
                         }}
                       />
-                      <div className="flex-1">
-                        <div className="flex justify-between items-start">
-                          <p className="font-semibold text-gray-900">{source?.name}</p>
-                          <p className="font-bold text-agri-green-700">
-                            {availQty.toLocaleString()}{' '}
-                            <span className="text-xs font-normal text-gray-500">{unit}</span>
+                      <div className="flex-1 space-y-1.5 text-xs">
+                        <div className="flex flex-wrap justify-between items-start gap-2">
+                          <div>
+                            <p className="font-semibold text-sm text-[#1E3328]">
+                              {source?.name || 'Source'} ({record.id})
+                            </p>
+                            <p className="text-[#64756A]">
+                              Unit: <strong>{ev.remainingQuantity.unitLabel}</strong> &bull; Basis:{' '}
+                              <strong>{record.reportingBasis || 'Standard Source Report'}</strong>{' '}
+                              &bull; Period:{' '}
+                              <strong>
+                                {record.referencePeriod ||
+                                  (record.availabilityPeriodEnd
+                                    ? `${formatSafeShortDate(
+                                        record.availabilityPeriodStart
+                                      )} - ${formatSafeShortDate(record.availabilityPeriodEnd)}`
+                                    : 'Flexible')}
+                              </strong>
+                            </p>
+                          </div>
+                          <p className="font-bold text-sm text-[#146B4A] tabular-nums">
+                            {ev.remainingQuantity.quantity?.toLocaleString()}{' '}
+                            {ev.remainingQuantity.unitLabel}
                           </p>
                         </div>
-                        <p className="text-xs text-gray-500 mt-1">
-                          {formatShortLocation(location)} &bull; Avail:{' '}
-                          {record.availabilityPeriodStart && record.availabilityPeriodEnd
-                            ? `${formatSafeShortDate(record.availabilityPeriodStart)} - ${formatSafeShortDate(record.availabilityPeriodEnd)}`
-                            : record.availabilityPeriodStart
-                            ? `From ${formatSafeShortDate(record.availabilityPeriodStart)}`
-                            : 'Flexible'}
-                        </p>
+
+                        {/* Descriptive Source Information separated clearly */}
+                        <div className="bg-white p-2 rounded-md border border-[#E2EAE3] text-[11px] text-[#64756A] flex flex-wrap gap-x-4 gap-y-1">
+                          <span>
+                            <strong>Location:</strong> {formatShortLocation(location)}
+                          </span>
+                          <span>
+                            <strong>Source Type:</strong> {source?.type}
+                          </span>
+                          <span>
+                            <strong>Condition:</strong> {record.condition}
+                          </span>
+                          <span>
+                            <strong>Storage:</strong> {record.storage}
+                          </span>
+                          {record.accessLocationNotes && (
+                            <span>
+                              <strong>Access:</strong> {record.accessLocationNotes}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </label>
                   );
@@ -426,77 +555,59 @@ export const AggregationHubs: React.FC = () => {
           </CardContent>
         </Card>
 
-        <Card className="border-gray-200 bg-gray-50/60">
-          <CardHeader className="pb-3">
-            <div className="flex items-center justify-between">
+        <Card className="border-[#E2EAE3] bg-[#F7FAF7]">
+          <CardHeader className="pb-3 border-b border-[#E2EAE3]">
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <CardTitle className="text-gray-700 flex items-center gap-2">
-                  <Lock size={16} className="text-gray-400" />
-                  3. Already Aggregated Records (Not Selectable)
+                <CardTitle className="text-sm text-[#1E3328] flex items-center gap-2">
+                  <Lock size={15} className="text-[#64756A]" />
+                  3. Already Aggregated Records (Excluded to Prevent Double Counting)
                 </CardTitle>
-                <CardDescription className="text-xs text-gray-500">
-                  These records are already committed to an active aggregation group and cannot be added to another group.
-                </CardDescription>
               </div>
-              <span className="text-xs font-semibold px-2.5 py-0.5 bg-gray-200 text-gray-700 rounded-full">
-                {aggregatedRecords.length} Consolidated
+              <span className="text-xs font-semibold px-2 py-0.5 bg-white border border-[#E2EAE3] text-[#64756A] rounded-md tabular-nums">
+                {aggregatedRecords.length} Locked
               </span>
             </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="p-4">
             {!formBiomassType ? (
-              <p className="text-sm text-gray-400 py-3 text-center">
-                Select a Biomass Type above to view already-aggregated records.
+              <p className="text-xs text-[#64756A] text-center py-2">
+                Select a Biomass Type above to inspect locked aggregated records.
               </p>
             ) : aggregatedRecords.length === 0 ? (
-              <p className="text-sm text-gray-500 py-3 text-center">
-                No biomass records of this type are currently aggregated.
+              <p className="text-xs text-[#64756A] text-center py-2">
+                No records of this type are currently in another active aggregation group.
               </p>
             ) : (
               <div className="space-y-2">
                 {aggregatedRecords.map((record) => {
                   const source = getSource(record.sourceId);
-                  const location = source ? getLocation(source.locationId) : getLocation(record.locationId);
-                  const unit = referenceData.find((u) => u.id === record.originalUnit)?.label;
                   const membership = activeMemberMap.get(record.id);
-                  const parentGroup = membership ? getAggregationGroup(membership.groupId) : undefined;
-                  const availQty = record.remainingQuantity !== undefined ? record.remainingQuantity : record.quantity;
+                  const parentGroup = membership
+                    ? getAggregationGroup(membership.groupId)
+                    : undefined;
+                  const unit = referenceData.find((u) => u.id === record.originalUnit)?.label;
+                  const availQty =
+                    record.remainingQuantity !== undefined
+                      ? record.remainingQuantity
+                      : record.quantity;
 
                   return (
                     <div
                       key={record.id}
-                      className="flex items-start gap-3 p-3 border border-gray-200 bg-white/90 rounded-lg select-none"
+                      className="flex items-center justify-between gap-3 p-3 border border-[#E2EAE3] bg-white rounded-lg text-xs"
                     >
-                      <div
-                        className="mt-1 shrink-0 p-1 bg-gray-100 rounded text-gray-400"
-                        title="Locked: already member of an active group"
-                      >
-                        <Lock size={14} />
+                      <div>
+                        <p className="font-semibold text-[#1E3328]">
+                          {source?.name} ({record.id})
+                        </p>
+                        <p className="text-[#64756A]">
+                          Locked in group: <strong>{parentGroup?.name || membership?.groupId}</strong>
+                        </p>
                       </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <p className="font-semibold text-gray-700 text-sm">{source?.name}</p>
-                            <span className="text-[11px] font-bold px-2 py-0.5 bg-agri-green-100 text-agri-green-800 rounded border border-agri-green-200">
-                              Aggregated &bull; {parentGroup?.name || `Group ${membership?.groupId}`}
-                            </span>
-                          </div>
-                          <p className="font-bold text-gray-600 text-sm">
-                            {availQty.toLocaleString()} <span className="text-xs font-normal text-gray-500">{unit}</span>
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-3 text-xs text-gray-500 mt-1">
-                          <span>{formatShortLocation(location)}</span>
-                          <span>&bull;</span>
-                          <span>Record ID: {record.id}</span>
-                          {membership?.addedAt && (
-                            <>
-                              <span>&bull;</span>
-                              <span>Added {format(new Date(membership.addedAt), 'MMM d, yyyy')}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
+                      <span className="font-semibold text-[#64756A] tabular-nums">
+                        {availQty.toLocaleString()} {unit}
+                      </span>
                     </div>
                   );
                 })}
@@ -509,8 +620,12 @@ export const AggregationHubs: React.FC = () => {
           <Button variant="outline" onClick={() => setView('LIST')}>
             Cancel
           </Button>
-          <Button onClick={handleCreateSubmit} disabled={selectedMembers.length === 0} isLoading={isSubmitting}>
-            Create Group
+          <Button
+            onClick={handleCreateSubmit}
+            disabled={selectedMembers.length === 0 || !creationCompatibility.isCompatible}
+            isLoading={isSubmitting}
+          >
+            Create Aggregation Group
           </Button>
         </div>
       </div>
@@ -519,143 +634,255 @@ export const AggregationHubs: React.FC = () => {
 
   const renderDetail = () => {
     if (!selectedGroup) return null;
-    const totals = getGroupTotals(selectedGroup.id);
-    const legacyHub = selectedGroup.hubId ? getOrganization(selectedGroup.hubId) : undefined;
-    const type = referenceData.find((r) => r.id === selectedGroup.biomassTypeId);
-    const members = getAggregationMembers(selectedGroup.id);
+    const mon =
+      groupMonitoringMap.get(selectedGroup.id) ||
+      deriveAggregationGroupMonitoring(selectedGroup, [], referenceData);
+
+    const typeLabel =
+      referenceData.find((r) => r.id === selectedGroup.biomassTypeId)?.label || 'Biomass';
+    const statusBadgeVal =
+      mon.monitoringStatus === 'Active'
+        ? 'Active'
+        : mon.monitoringStatus === 'Needs Review'
+        ? 'Requires Update'
+        : 'Unavailable';
 
     return (
-      <div className="space-y-6 max-w-5xl mx-auto">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <button
+      <div className="space-y-6 max-w-6xl mx-auto">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={() => {
                 setView('LIST');
-                setSelectedGroup(null);
+                setSelectedGroupId(null);
+                setSearchParams({}, { replace: true });
               }}
-              className="p-2 -ml-2 text-gray-400 hover:text-gray-900 hover:bg-gray-100 rounded-full transition-colors"
+              aria-label="Back to aggregation list"
             >
-              <ArrowLeft size={20} />
-            </button>
+              <ArrowLeft size={18} />
+            </Button>
             <div>
-              <div className="flex items-center gap-3">
-                <h2 className="text-2xl font-bold text-gray-900 tracking-tight">{selectedGroup.name}</h2>
-                <span className="text-xs font-semibold px-2 py-1 bg-agri-green-100 text-agri-green-800 rounded">
-                  {selectedGroup.status}
-                </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-2xl font-bold text-[#1E3328] tracking-tight">
+                  {selectedGroup.name}
+                </h1>
+                <StatusBadge status={statusBadgeVal} />
               </div>
-              <p className="text-sm text-agri-earth-500 mt-1">
-                {selectedGroup.id} &bull; {legacyHub?.name || 'Information-Based Consolidation'}
+              <p className="text-sm text-[#64756A] mt-0.5 tabular-nums">
+                {selectedGroup.id} &bull; {typeLabel} &bull; Information-Based Consolidation
               </p>
             </div>
           </div>
+
           <Link to={`/map?groupId=${selectedGroup.id}`}>
-            <Button variant="outline" icon={<MapPin size={18} />}>
-              View on Map
+            <Button variant="outline" size="sm" icon={<MapPin size={15} />}>
+              View Group on Map
             </Button>
           </Link>
         </div>
 
-        <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 flex gap-3 text-yellow-800 text-sm">
-          <Info className="shrink-0 mt-0.5 text-yellow-600" size={18} />
-          <p>
-            <strong>Disclaimer:</strong> This group total is derived dynamically from current eligible member records.
-            It does not represent physically collected or stored biomass inventory.
-          </p>
-        </div>
+        <AlertBanner variant="warning" title="Information-Level Consolidation — Not Physical Inventory">
+          Consolidated availability is derived solely from current eligible member records. This group does not represent physically pooled or warehoused stock, and Buyer inquiries never modify reported quantities.
+        </AlertBanner>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <Card className="md:col-span-1 border-none shadow-md bg-agri-green-600 text-white">
-            <CardContent className="p-6">
-              <p className="text-agri-green-100 text-sm font-medium mb-1">Current Eligible Reported Total</p>
-              <p className="text-4xl font-bold mb-2">
-                {totals.isMixed ? 'Mixed Units' : totals.total.toLocaleString()}
-                {!totals.isMixed && <span className="text-lg font-normal ml-1 opacity-80">{totals.unit}</span>}
+        {mon.statusReason && mon.monitoringStatus !== 'Active' && (
+          <AlertBanner variant="error" title={`Group Monitoring Status: ${mon.monitoringStatus}`}>
+            {mon.statusReason} Historical consolidated totals are kept distinct from current eligible availability so outdated figures are never presented as active supply.
+          </AlertBanner>
+        )}
+
+        {/* Distinction: Current Eligible vs Historical Consolidated Total (Prompt 9D) */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Card className="border-[#C3DFC8] bg-[#EAF4EC]/50">
+            <CardContent className="p-5 space-y-1">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[#146B4A] block">
+                Current Eligible Consolidated Availability
+              </span>
+              <p className="text-3xl font-bold text-[#1E3328] tabular-nums">
+                {mon.currentEligibleTotal !== null
+                  ? `${mon.currentEligibleTotal.toLocaleString()} ${mon.unitLabel}`
+                  : 'Not Established'}
               </p>
-              <div className="mt-6 space-y-2 text-sm text-agri-green-50">
-                <p className="flex justify-between border-b border-agri-green-500 pb-1">
-                  <span>Biomass Type</span> <span className="font-semibold text-white">{type?.label}</span>
-                </p>
-                <p className="flex justify-between border-b border-agri-green-500 pb-1">
-                  <span>Member Sources</span> <span className="font-semibold text-white">{totals.memberCount}</span>
-                </p>
-                <p className="flex justify-between border-b border-agri-green-500 pb-1">
-                  <span>Validated Status</span>{' '}
-                  <span className="font-semibold text-white">
-                    {totals.validCount} / {totals.memberCount} Valid
-                  </span>
-                </p>
-                <p className="flex justify-between pt-1">
-                  <span>Last Updated</span>{' '}
-                  <span className="font-semibold text-white">
-                    {format(new Date(selectedGroup.updatedAt), 'MMM d, yyyy')}
-                  </span>
-                </p>
-              </div>
+              <p className="text-xs text-[#64756A]">
+                {mon.compatibility.isCompatible
+                  ? 'Sum of verified, current, compatible remaining reported quantities.'
+                  : NOT_ESTABLISHED_QTY_EXPLANATION}
+              </p>
             </CardContent>
           </Card>
 
-          <Card className="md:col-span-2">
-            <CardHeader>
-              <CardTitle>Member Records</CardTitle>
-              <CardDescription>Original source quantities and validation statuses are preserved.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-gray-100 text-gray-500">
-                      <th className="pb-3 font-medium">Source / Location</th>
-                      <th className="pb-3 font-medium">Available Qty</th>
-                      <th className="pb-3 font-medium">Availability</th>
-                      <th className="pb-3 font-medium">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-50">
-                    {members.map((m) => {
-                      const record = getRecord(m.biomassRecordId);
-                      if (!record) return null;
-                      const source = getSource(record.sourceId);
-                      const loc = source ? getLocation(source.locationId) : getLocation(record.locationId);
-                      const unit = referenceData.find((u) => u.id === record.originalUnit)?.label;
-                      const availQty =
-                        record.remainingQuantity !== undefined ? record.remainingQuantity : record.quantity;
-                      const isValidated = record.status === RecordStatus.VALIDATED;
+          <Card>
+            <CardContent className="p-5 space-y-1">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[#64756A] block">
+                Historical Consolidated Reported Qty
+              </span>
+              <p className="text-3xl font-bold text-[#1E3328] tabular-nums">
+                {mon.historicalReportedTotal !== null
+                  ? `${mon.historicalReportedTotal.toLocaleString()} ${mon.unitLabel}`
+                  : 'Mixed / Unestablished'}
+              </p>
+              <p className="text-xs text-[#64756A]">
+                Original gross reported quantities across all {mon.memberAnalyses.length} member records.
+              </p>
+            </CardContent>
+          </Card>
 
-                      return (
-                        <tr key={m.id} className={isValidated ? '' : 'bg-red-50/50 opacity-75'}>
-                          <td className="py-3">
-                            <p className="font-medium text-gray-900">{source?.name}</p>
-                            <p className="text-xs text-gray-500">{formatLocationHierarchy(loc)}</p>
-                          </td>
-                          <td className="py-3">
-                            <span className="font-semibold text-gray-900">{availQty.toLocaleString()}</span>
-                            <span className="text-xs text-gray-500 ml-1">{unit}</span>
-                          </td>
-                          <td className="py-3 text-xs text-gray-600">
-                            {record.availabilityPeriodStart && record.availabilityPeriodEnd
-                              ? `${formatSafeShortDate(record.availabilityPeriodStart)} - ${formatSafeShortDate(record.availabilityPeriodEnd)}`
-                              : record.availabilityPeriodStart
-                              ? `From ${formatSafeShortDate(record.availabilityPeriodStart)}`
-                              : 'Flexible'}
-                          </td>
-                          <td className="py-3">
-                            <StatusBadge status={record.status} />
-                            {!isValidated && (
-                              <p className="text-[10px] text-red-600 mt-1 font-medium max-w-[120px] leading-tight">
-                                Member status changed. Group total impacted.
-                              </p>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+          <Card>
+            <CardContent className="p-5 space-y-1.5 text-xs">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[#64756A] block">
+                Group Metadata &amp; Period
+              </span>
+              <div className="flex justify-between">
+                <span className="text-[#64756A]">Monitoring Status:</span>
+                <span className="font-semibold text-[#1E3328]">{mon.monitoringStatus}</span>
               </div>
+              <div className="flex justify-between">
+                <span className="text-[#64756A]">Reporting Period:</span>
+                <span className="font-medium text-[#1E3328] tabular-nums">
+                  {mon.reportingPeriodLabel}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64756A]">Last Updated:</span>
+                <span className="font-medium text-[#1E3328] tabular-nums">
+                  {formatSafeDate(selectedGroup.updatedAt)}
+                </span>
+              </div>
+              {selectedGroup.notes && (
+                <p className="text-[#64756A] pt-1 border-t border-[#E2EAE3]">
+                  {selectedGroup.notes}
+                </p>
+              )}
             </CardContent>
           </Card>
         </div>
+
+        {/* Member Records Traceability Table (Prompt 9C) */}
+        <Card>
+          <CardHeader className="border-b border-[#E2EAE3] bg-[#F7FAF7] pb-3.5">
+            <CardTitle className="text-base">
+              Contributing Member Source Records ({mon.memberAnalyses.length})
+            </CardTitle>
+            <CardDescription className="text-xs text-[#64756A]">
+              Full source traceability showing original reported quantity, reporting basis, period, separated statuses, verification dates, descriptive site details, and exclusion reasons when applicable.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-[#F7FAF7] border-b border-[#E2EAE3] text-[11px] uppercase text-[#64756A] font-semibold tracking-wider">
+                    <th className="px-4 py-3">Source &amp; Descriptive Info</th>
+                    <th className="px-4 py-3">Reported &amp; Remaining Qty</th>
+                    <th className="px-4 py-3">Basis &amp; Period</th>
+                    <th className="px-4 py-3">Statuses</th>
+                    <th className="px-4 py-3">Verification / Updated</th>
+                    <th className="px-4 py-3">Inclusion Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2EAE3]">
+                  {mon.memberAnalyses.map((analysis) => {
+                    const { record, evaluation, isIncludedInCurrentTotal, exclusionReason } =
+                      analysis;
+                    const source = getSource(record.sourceId);
+                    const loc = source
+                      ? getLocation(source.locationId)
+                      : getLocation(record.locationId);
+                    const unit = referenceData.find((u) => u.id === record.originalUnit)?.label || '';
+
+                    return (
+                      <tr
+                        key={record.id}
+                        className={isIncludedInCurrentTotal ? 'bg-white' : 'bg-rose-50/40'}
+                      >
+                        <td className="px-4 py-3.5 align-top space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-[#1E3328]">
+                              {isBuyer ? `Source (${record.id})` : source?.name || record.id}
+                            </span>
+                            {!isBuyer && (
+                              <Link
+                                to={`/biomass-records?recordId=${record.id}`}
+                                className="text-[11px] text-[#006B45] font-semibold hover:underline"
+                              >
+                                {record.id}
+                              </Link>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#64756A]">
+                            {formatLocationHierarchy(loc)} &bull; {source?.type}
+                          </p>
+                          <p className="text-[11px] text-[#64756A]">
+                            Condition: {record.condition} &bull; Storage: {record.storage}
+                            {!isBuyer && record.accessLocationNotes
+                              ? ` • Access: ${record.accessLocationNotes}`
+                              : ''}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3.5 align-top whitespace-nowrap text-xs">
+                          <p className="font-semibold text-[#1E3328] tabular-nums">
+                            {record.quantity.toLocaleString()} {unit} reported
+                          </p>
+                          <p className="text-[#146B4A] font-bold tabular-nums mt-0.5">
+                            Rem:{' '}
+                            {evaluation.remainingQuantity.isEstablished &&
+                            evaluation.remainingQuantity.quantity !== null
+                              ? `${evaluation.remainingQuantity.quantity.toLocaleString()} ${unit}`
+                              : 'Not Established'}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3.5 align-top text-xs text-[#64756A]">
+                          <p className="text-[#1E3328] font-medium">
+                            {record.reportingBasis || 'Source Declaration'}
+                          </p>
+                          <p className="tabular-nums mt-0.5">
+                            {record.referencePeriod ||
+                              (record.availabilityPeriodStart && record.availabilityPeriodEnd
+                                ? `${formatSafeShortDate(
+                                    record.availabilityPeriodStart
+                                  )} - ${formatSafeShortDate(record.availabilityPeriodEnd)}`
+                                : 'Flexible')}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3.5 align-top">
+                          <div className="flex flex-col items-start gap-1">
+                            <StatusBadge status={evaluation.validationStatus} />
+                            <StatusBadge status={evaluation.availabilityStatus} />
+                            <StatusBadge status={evaluation.recordCurrency} />
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 align-top text-xs text-[#64756A] tabular-nums whitespace-nowrap">
+                          <p>Verified: {formatSafeDate(record.validationDate, 'Pending')}</p>
+                          <p className="mt-0.5">Updated: {formatSafeDate(record.lastUpdatedDate)}</p>
+                        </td>
+                        <td className="px-4 py-3.5 align-top text-xs max-w-[200px]">
+                          {isIncludedInCurrentTotal ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#EAF5EF] text-[#146B4A] border border-[#C3DFC8] font-semibold">
+                              Included in Total
+                            </span>
+                          ) : (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-50 text-rose-800 border border-rose-200 font-semibold">
+                                Excluded
+                              </span>
+                              {exclusionReason && (
+                                <p className="text-[11px] text-rose-800 leading-snug">
+                                  {exclusionReason}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
       </div>
     );
   };

@@ -8,14 +8,12 @@ import {
   List,
   MessageSquare,
   BarChart3,
-  Users,
   LogOut,
   X,
   PanelLeftClose,
   PanelLeftOpen,
-  CheckCircle2,
   ShieldCheck,
-  ClipboardList,
+  User as UserIcon,
 } from 'lucide-react';
 import { useAuth } from '../store/AuthContext';
 import { useData } from '../store/DataContext';
@@ -31,115 +29,119 @@ export interface NavItem {
   matchFn?: (pathname: string, search: string) => boolean;
 }
 
-export const getRoleSpecificNavItems = (role: Role | undefined): NavItem[] => {
+export interface SidebarGroup {
+  label: string;
+  items: NavItem[];
+}
+
+export const getRoleSpecificNavGroups = (role: Role | undefined): SidebarGroup[] => {
   if (!role) return [];
 
   switch (role) {
-    case Role.ADMINISTRATOR:
-      return [
-        {
-          name: 'Dashboard',
-          path: '/',
-          icon: LayoutDashboard,
-          matchFn: (pathname) => pathname === '/' || pathname === '/dashboard',
-        },
-        { name: 'Users', path: '/users', icon: Users },
-        { name: 'Administrative Reports', path: '/reports', icon: BarChart3 },
-        { name: 'Audit Logs', path: '/audit-logs', icon: ClipboardList },
-      ];
     case Role.COORDINATOR:
       return [
         {
-          name: 'Dashboard',
-          path: '/',
-          icon: LayoutDashboard,
-          matchFn: (pathname) => pathname === '/' || pathname === '/dashboard',
+          label: 'OVERVIEW',
+          items: [
+            {
+              name: 'Dashboard',
+              path: '/',
+              icon: LayoutDashboard,
+              matchFn: (pathname) => pathname === '/' || pathname === '/dashboard',
+            },
+          ],
         },
         {
-          name: 'Biomass Sources & Records',
-          path: '/biomass-records',
-          icon: FileText,
-          matchFn: (pathname, search) =>
-            pathname === '/biomass-records' && !search.includes('tab=validation'),
+          label: 'BIOMASS INFORMATION',
+          items: [
+            {
+              name: 'Biomass Sources & Records',
+              path: '/biomass-records',
+              icon: FileText,
+              matchFn: (pathname, search) =>
+                pathname === '/biomass-records' && !search.includes('tab=validation'),
+            },
+            {
+              name: 'Biomass Validation',
+              path: '/biomass-records?tab=validation',
+              icon: ShieldCheck,
+              matchFn: (pathname, search) =>
+                pathname === '/biomass-records' && search.includes('tab=validation'),
+            },
+            {
+              name: 'Biomass Aggregation',
+              path: '/aggregation-hubs',
+              icon: Layers,
+              matchFn: (pathname) =>
+                pathname === '/aggregation-hubs' || pathname === '/aggregation',
+            },
+          ],
         },
         {
-          name: 'Biomass Validation',
-          path: '/biomass-records?tab=validation',
-          icon: ShieldCheck,
-          matchFn: (pathname, search) =>
-            pathname === '/biomass-records' && search.includes('tab=validation'),
+          label: 'SPATIAL INFORMATION',
+          items: [{ name: 'GIS Map', path: '/map', icon: MapIcon }],
         },
         {
-          name: 'Biomass Aggregation',
-          path: '/aggregation-hubs',
-          icon: Layers,
-          matchFn: (pathname) =>
-            pathname === '/aggregation-hubs' || pathname === '/aggregation',
+          label: 'BUYER COORDINATION',
+          items: [{ name: 'Buyer Inquiries', path: '/inquiries', icon: MessageSquare }],
         },
-        { name: 'GIS Map', path: '/map', icon: MapIcon },
-        { name: 'Buyer Inquiries', path: '/inquiries', icon: MessageSquare },
-        { name: 'Reports & Monitoring', path: '/reports', icon: BarChart3 },
+        {
+          label: 'REPORTS & MONITORING',
+          items: [{ name: 'Reports & Monitoring', path: '/reports', icon: BarChart3 }],
+        },
+        {
+          label: 'ACCOUNT',
+          items: [{ name: 'My Profile', path: '/profile', icon: UserIcon }],
+        },
       ];
-    case Role.LGU:
-      return [
-        {
-          name: 'Overview',
-          path: '/',
-          icon: LayoutDashboard,
-          matchFn: (pathname) => pathname === '/' || pathname === '/dashboard',
-        },
-        {
-          name: 'Validated Biomass Records',
-          path: '/biomass-records',
-          icon: CheckCircle2,
-        },
-        { name: 'GIS Map', path: '/map', icon: MapIcon },
-        {
-          name: 'Availability and Aggregation',
-          path: '/aggregation-hubs',
-          icon: Layers,
-          matchFn: (pathname) =>
-            pathname === '/aggregation-hubs' || pathname === '/aggregation',
-        },
-        { name: 'Planning Reports', path: '/reports', icon: BarChart3 },
-      ];
+
     case Role.BUYER:
       return [
         {
-          name: 'Dashboard',
-          path: '/',
-          icon: LayoutDashboard,
-          matchFn: (pathname) => pathname === '/' || pathname === '/dashboard',
+          label: 'OVERVIEW',
+          items: [
+            {
+              name: 'Dashboard',
+              path: '/',
+              icon: LayoutDashboard,
+              matchFn: (pathname) => pathname === '/' || pathname === '/dashboard',
+            },
+          ],
         },
         {
-          name: 'Biomass Listings',
-          path: '/listings',
-          icon: List,
-          matchFn: (pathname) => pathname.startsWith('/listings'),
+          label: 'BIOMASS DISCOVERY',
+          items: [
+            {
+              name: 'Biomass Listings',
+              path: '/listings',
+              icon: List,
+              matchFn: (pathname) => pathname.startsWith('/listings'),
+            },
+            { name: 'GIS Map', path: '/map', icon: MapIcon },
+          ],
         },
-        { name: 'GIS Map', path: '/map', icon: MapIcon },
-        { name: 'My Inquiries', path: '/inquiries', icon: MessageSquare },
+        {
+          label: 'INQUIRIES',
+          items: [{ name: 'My Inquiries', path: '/inquiries', icon: MessageSquare }],
+        },
+        {
+          label: 'ACCOUNT',
+          items: [{ name: 'My Profile', path: '/profile', icon: UserIcon }],
+        },
       ];
+
     default:
-      return [
-        {
-          name: 'Dashboard',
-          path: '/',
-          icon: LayoutDashboard,
-          matchFn: (pathname) => pathname === '/' || pathname === '/dashboard',
-        },
-      ];
+      return [];
   }
 };
 
+export const getRoleSpecificNavItems = (role: Role | undefined): NavItem[] =>
+  getRoleSpecificNavGroups(role).flatMap((group) => group.items);
+
 const getRolePortalLabel = (role?: Role): string => {
   switch (role) {
-    case Role.ADMINISTRATOR:
-      return 'ADMINISTRATOR PORTAL';
     case Role.COORDINATOR:
-      return 'BIOMASS COORDINATOR';
-    case Role.LGU:
-      return 'LGU PLANNING PORTAL';
+      return 'LGU BIOMASS COORDINATOR';
     case Role.BUYER:
       return 'BUYER PORTAL';
     default:
@@ -175,7 +177,7 @@ export const AuthenticatedSidebar: React.FC<AuthenticatedSidebarProps> = ({
   const location = useLocation();
   const navigate = useNavigate();
 
-  const navItems = useMemo(() => getRoleSpecificNavItems(user?.role), [user?.role]);
+  const navGroups = useMemo(() => getRoleSpecificNavGroups(user?.role), [user?.role]);
 
   const userDisplayName =
     user?.name?.trim() || user?.email?.split('@')[0] || 'Authenticated User';
@@ -186,9 +188,11 @@ export const AuthenticatedSidebar: React.FC<AuthenticatedSidebarProps> = ({
   const portalLabel = getRolePortalLabel(user?.role);
 
   const userOrganization = useMemo(() => {
+    if (user?.lguOffice) return user.lguOffice;
+    if (user?.organizationName) return user.organizationName;
     if (!user?.organizationId) return null;
-    return organizations.find((org) => org.id === user.organizationId) || null;
-  }, [organizations, user?.organizationId]);
+    return organizations.find((org) => org.id === user.organizationId)?.name || null;
+  }, [organizations, user]);
 
   const isNavItemActive = (item: NavItem) => {
     if (item.matchFn) {
@@ -272,32 +276,54 @@ export const AuthenticatedSidebar: React.FC<AuthenticatedSidebarProps> = ({
         )}
       </div>
 
-      {/* User Profile Card */}
+      {/* Compact Account Summary Card */}
       <div className={cn('border-b border-[#E2EAE3] shrink-0', collapsed ? 'p-2.5' : 'p-3.5')}>
         {collapsed ? (
-          <div
+          <Link
+            to="/profile"
+            onClick={() => {
+              if (isDrawer) onCloseMobile();
+            }}
             title={`${userDisplayName} — ${roleDisplayName}`}
-            className="w-10 h-10 mx-auto rounded-xl bg-[#006B45] text-white font-bold text-xs flex items-center justify-center select-none"
+            className="w-10 h-10 mx-auto rounded-xl bg-[#006B45] text-white font-bold text-xs flex items-center justify-center select-none overflow-hidden"
           >
-            {userInitials}
-          </div>
+            {user?.avatarUrl ? (
+              <img src={user.avatarUrl} alt={userDisplayName} className="w-full h-full object-cover" />
+            ) : (
+              userInitials
+            )}
+          </Link>
         ) : (
-          <div className="bg-[#F7FAF7] border border-[#E2EAE3] rounded-xl p-3 flex items-start gap-3">
-            <div
-              aria-hidden="true"
-              className="w-9 h-9 rounded-lg bg-[#006B45] text-white font-bold text-xs flex items-center justify-center shrink-0 select-none mt-0.5"
-            >
-              {userInitials}
-            </div>
+          <Link
+            to="/profile"
+            onClick={() => {
+              if (isDrawer) onCloseMobile();
+            }}
+            className="bg-[#F7FAF7] hover:bg-[#EAF4EC]/50 border border-[#E2EAE3] rounded-xl p-3 flex items-start gap-3 transition-colors"
+          >
+            {user?.avatarUrl ? (
+              <img
+                src={user.avatarUrl}
+                alt={userDisplayName}
+                className="w-9 h-9 rounded-lg object-cover border border-[#E2EAE3] shrink-0 mt-0.5"
+              />
+            ) : (
+              <div
+                aria-hidden="true"
+                className="w-9 h-9 rounded-lg bg-[#006B45] text-white font-bold text-xs flex items-center justify-center shrink-0 select-none mt-0.5"
+              >
+                {userInitials}
+              </div>
+            )}
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold text-[#1E3328] truncate" title={userDisplayName}>
                 {userDisplayName}
               </p>
               <p
                 className="text-[11px] text-[#64756A] truncate mt-0.5"
-                title={userOrganization?.name || roleDisplayName}
+                title={userOrganization || roleDisplayName}
               >
-                {userOrganization?.name || roleDisplayName}
+                {userOrganization || roleDisplayName}
               </p>
               <span
                 className={cn(
@@ -309,61 +335,65 @@ export const AuthenticatedSidebar: React.FC<AuthenticatedSidebarProps> = ({
                 {roleShortName}
               </span>
             </div>
+          </Link>
+        )}
+      </div>
+
+      {/* Grouped Vertical Role-Specific Navigation */}
+      <nav
+        aria-label={isDrawer ? 'Mobile Sidebar Navigation' : 'Sidebar Navigation'}
+        className="flex-1 overflow-y-auto py-4 px-2.5 space-y-5"
+      >
+        {navGroups.map((group) => (
+          <div key={group.label} className="space-y-1">
+            {!collapsed && (
+              <p className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#64756A]">
+                {group.label}
+              </p>
+            )}
+            <div className="space-y-1">
+              {group.items.map((item) => {
+                const active = isNavItemActive(item);
+                return (
+                  <Link
+                    key={item.name}
+                    to={item.path}
+                    onClick={() => {
+                      if (isDrawer) onCloseMobile();
+                    }}
+                    title={collapsed ? item.name : undefined}
+                    aria-label={collapsed ? item.name : undefined}
+                    aria-current={active ? 'page' : undefined}
+                    className={cn(
+                      'flex items-center rounded-xl text-[13px] transition-colors',
+                      collapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2',
+                      active
+                        ? 'bg-[#006B45] text-white font-semibold shadow-2xs'
+                        : 'text-[#1E3328] font-medium hover:bg-[#EAF4EC] hover:text-[#006B45]'
+                    )}
+                  >
+                    <item.icon
+                      size={17}
+                      className={cn('shrink-0', active ? 'text-white' : 'text-[#64756A]')}
+                    />
+                    {!collapsed && <span className="leading-snug truncate">{item.name}</span>}
+                  </Link>
+                );
+              })}
+            </div>
           </div>
-        )}
-      </div>
+        ))}
+      </nav>
 
-      {/* Vertical Role-Specific Navigation Links */}
-      <div className="flex-1 overflow-y-auto py-3 px-2.5">
-        {!collapsed && (
-          <p className="px-2.5 mb-2 text-[10px] font-semibold uppercase tracking-wider text-[#64756A]">
-            Navigation
-          </p>
-        )}
-        <nav
-          aria-label={isDrawer ? 'Mobile Sidebar Navigation' : 'Sidebar Navigation'}
-          className="space-y-1"
-        >
-          {navItems.map((item) => {
-            const active = isNavItemActive(item);
-            return (
-              <Link
-                key={item.name}
-                to={item.path}
-                onClick={() => {
-                  if (isDrawer) onCloseMobile();
-                }}
-                title={collapsed ? item.name : undefined}
-                aria-label={collapsed ? item.name : undefined}
-                aria-current={active ? 'page' : undefined}
-                className={cn(
-                  'flex items-center rounded-xl text-[13px] transition-colors',
-                  collapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2.5',
-                  active
-                    ? 'bg-[#006B45] text-white font-semibold shadow-2xs'
-                    : 'text-[#1E3328] font-medium hover:bg-[#EAF4EC] hover:text-[#006B45]'
-                )}
-              >
-                <item.icon
-                  size={18}
-                  className={cn('shrink-0', active ? 'text-white' : 'text-[#64756A]')}
-                />
-                {!collapsed && <span className="leading-snug">{item.name}</span>}
-              </Link>
-            );
-          })}
-        </nav>
-      </div>
-
-      {/* Bottom Sign Out Section */}
-      <div className={cn('mt-auto border-t border-[#E2EAE3] shrink-0', collapsed ? 'p-2.5' : 'p-3')}>
+      {/* Bottom Visually Separated Sign Out Section */}
+      <div className={cn('mt-auto border-t border-[#E2EAE3] shrink-0 bg-[#F7FAF7]/60', collapsed ? 'p-2.5' : 'p-3')}>
         <button
           type="button"
           onClick={handleLogout}
           title={collapsed ? 'Sign Out' : undefined}
           aria-label="Sign Out"
           className={cn(
-            'flex items-center w-full rounded-xl text-[13px] font-semibold text-[#64756A] hover:text-red-700 hover:bg-red-50 border border-[#E2EAE3] hover:border-red-200 transition-colors cursor-pointer',
+            'flex items-center w-full rounded-xl text-[13px] font-semibold text-[#64756A] hover:text-red-700 hover:bg-red-50 border border-[#E2EAE3] hover:border-red-200 bg-white transition-colors cursor-pointer whitespace-nowrap',
             collapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2.5'
           )}
         >
@@ -376,12 +406,12 @@ export const AuthenticatedSidebar: React.FC<AuthenticatedSidebarProps> = ({
 
   return (
     <>
-      {/* Persistent Desktop Left Sidebar */}
+      {/* Persistent Desktop Left Sidebar (244px expanded / 76px collapsed) */}
       <aside
         aria-label="Workspace Sidebar"
         className={cn(
           'hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen lg:shrink-0 border-r border-[#E2EAE3] bg-white z-30 transition-[width] duration-200',
-          isDesktopCollapsed ? 'lg:w-[76px]' : 'lg:w-[260px]'
+          isDesktopCollapsed ? 'lg:w-[76px]' : 'lg:w-[244px]'
         )}
       >
         {renderSidebarBody(isDesktopCollapsed, false)}
@@ -399,7 +429,7 @@ export const AuthenticatedSidebar: React.FC<AuthenticatedSidebarProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label="Workspace Navigation Drawer"
-            className="relative z-10 w-[272px] max-w-[85vw] h-full bg-white border-r border-[#E2EAE3] shadow-xl flex flex-col"
+            className="relative z-10 w-[264px] max-w-[85vw] h-full bg-white border-r border-[#E2EAE3] shadow-xl flex flex-col"
           >
             {renderSidebarBody(false, true)}
           </aside>

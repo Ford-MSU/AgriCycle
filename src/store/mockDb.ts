@@ -620,13 +620,23 @@ class MockDatabase {
   }
 
   addValidation(validation: ValidationRecord, userId: string) {
-    this.validationRecords.push(validation);
+    this.validationRecords.unshift(validation);
+    const recordUpdates: Partial<BiomassRecord> = {
+      status: validation.decision,
+    };
+    if (validation.decision === RecordStatus.VALIDATED) {
+      recordUpdates.validationDate = validation.validationDate;
+      recordUpdates.returnReason = undefined;
+      recordUpdates.rejectionReason = undefined;
+    } else if (validation.decision === RecordStatus.RETURNED) {
+      recordUpdates.returnReason = validation.validationNotes;
+    } else if (validation.decision === RecordStatus.REJECTED) {
+      recordUpdates.rejectionReason = validation.validationNotes;
+    }
+
     this.updateRecord(
       validation.biomassRecordId,
-      {
-        status: validation.decision,
-        validationDate: validation.validationDate,
-      },
+      recordUpdates,
       userId,
       SystemAction.VALIDATE
     );

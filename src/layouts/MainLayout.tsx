@@ -13,12 +13,44 @@ import { useData } from '../store/DataContext';
 import { InactivityTracker } from '../components/InactivityTracker';
 import { AuthenticatedSidebar } from '../components/AuthenticatedSidebar';
 import { BrandLogo } from '../components/BrandLogo';
+import { ProfileMenu } from '../components/ProfileMenu';
 import { cn } from '../utils/cn';
-import {
-  getRoleBadgeStyle,
-  getRoleDisplayName,
-  getRoleShortName,
-} from '../utils/rbac';
+import { getRoleDisplayName } from '../utils/rbac';
+import { Role } from '../types';
+
+function resolveWorkspacePageTitle(
+  pathname: string,
+  search: string,
+  role?: Role
+): string {
+  if (pathname === '/' || pathname === '/dashboard') {
+    return role === Role.BUYER ? 'Buyer Dashboard' : 'Coordinator Dashboard';
+  }
+  if (pathname === '/biomass-records') {
+    return search.includes('tab=validation')
+      ? 'Biomass Validation'
+      : 'Biomass Sources & Records';
+  }
+  if (pathname === '/aggregation-hubs' || pathname === '/aggregation') {
+    return 'Biomass Aggregation';
+  }
+  if (pathname === '/listings' || pathname.startsWith('/listings/')) {
+    return 'Biomass Listings';
+  }
+  if (pathname === '/map') {
+    return 'GIS Distribution Map';
+  }
+  if (pathname === '/inquiries') {
+    return role === Role.BUYER ? 'My Inquiries' : 'Buyer Inquiries';
+  }
+  if (pathname === '/reports') {
+    return 'Reports & Monitoring';
+  }
+  if (pathname === '/profile') {
+    return 'My Profile';
+  }
+  return 'AgriCycle Workspace';
+}
 
 export const MainLayout: React.FC = () => {
   const { user } = useAuth();
@@ -99,17 +131,18 @@ export const MainLayout: React.FC = () => {
     }
   };
 
-  const userDisplayName =
-    user?.name?.trim() || user?.email?.split('@')[0] || 'Authenticated User';
+  const pageTitle = resolveWorkspacePageTitle(
+    location.pathname,
+    location.search,
+    user?.role
+  );
   const roleDisplayName = getRoleDisplayName(user?.role);
-  const roleShortName = getRoleShortName(user?.role);
-  const roleBadgeClass = getRoleBadgeStyle(user?.role);
 
   return (
     <div className="min-h-screen bg-[#F7FAF7] text-[#1E3328] flex">
       <InactivityTracker />
 
-      {/* Shared Role-Based Left Sidebar (Persistent Sticky on Desktop, Slide-In Drawer on Tablet/Mobile) */}
+      {/* Shared Grouped Role-Based Left Sidebar */}
       <AuthenticatedSidebar
         isMobileOpen={mobileDrawerOpen}
         onCloseMobile={() => setMobileDrawerOpen(false)}
@@ -119,9 +152,9 @@ export const MainLayout: React.FC = () => {
 
       {/* Right Main Workspace Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Compact Top Workspace Toolbar */}
-        <header className="sticky top-0 z-30 h-16 w-full bg-white/95 backdrop-blur-sm border-b border-[#E2EAE3] px-4 sm:px-6 flex items-center justify-between gap-3">
-          {/* Left: Mobile/Tablet Drawer Trigger + Mobile Brand / Desktop Role Context */}
+        {/* Top Workspace Header */}
+        <header className="sticky top-0 z-30 h-16 w-full bg-white/95 backdrop-blur-sm border-b border-[#E2EAE3] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
+          {/* Left: Mobile Drawer Trigger + Page Context */}
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -140,15 +173,18 @@ export const MainLayout: React.FC = () => {
               <BrandLogo variant="header" size="sm" />
             </Link>
 
-            <div className="hidden lg:flex items-center gap-2 min-w-0">
-              <span className="text-sm font-semibold text-[#1E3328] truncate">
+            <div className="hidden lg:flex flex-col min-w-0">
+              <span className="text-sm font-bold text-[#1E3328] truncate leading-tight">
+                {pageTitle}
+              </span>
+              <span className="text-[11px] text-[#64756A] truncate leading-tight">
                 {roleDisplayName}
               </span>
             </div>
           </div>
 
-          {/* Right: Refresh, Notifications, Compact User Info & Role Badge */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Right: Refresh, Notifications, Profile Menu */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
               type="button"
               onClick={() => refreshData()}
@@ -243,28 +279,16 @@ export const MainLayout: React.FC = () => {
               )}
             </div>
 
-            {/* Compact User Profile Indicator & Role Badge */}
-            <div className="hidden sm:flex items-center gap-2 border-l border-[#E2EAE3] pl-3">
-              <span className="text-sm font-medium text-[#1E3328] max-w-[150px] truncate">
-                {userDisplayName}
-              </span>
-              <span
-                className={cn(
-                  'inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border whitespace-nowrap',
-                  roleBadgeClass
-                )}
-                title={roleDisplayName}
-              >
-                {roleShortName}
-              </span>
+            <div className="border-l border-[#E2EAE3] pl-2 sm:pl-3">
+              <ProfileMenu />
             </div>
           </div>
         </header>
 
-        {/* Main Workspace Content */}
-        <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        {/* Main Workspace Content (16px mobile / 32px desktop 8px-grid spacing) */}
+        <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
           {!isUsingSupabase && (
-            <div className="mb-5 bg-[#FFF7E2] border border-[#F5DA8A] text-[#8F6500] px-4 py-2 rounded-lg text-xs font-medium flex items-center gap-2">
+            <div className="mb-6 bg-[#FFF7E2] border border-[#F5DA8A] text-[#8F6500] px-4 py-2.5 rounded-xl text-xs font-medium flex items-center gap-2">
               <AlertTriangle size={14} className="shrink-0" />
               <span>
                 Local Fallback Mode active — configure <code className="font-mono">VITE_SUPABASE_URL</code> for live Supabase PostgreSQL persistence.
@@ -273,7 +297,7 @@ export const MainLayout: React.FC = () => {
           )}
 
           {error && (
-            <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg flex items-center justify-between text-sm">
+            <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl flex items-center justify-between text-sm">
               <div className="flex items-center gap-2">
                 <AlertTriangle size={18} className="shrink-0" />
                 <span>{error}</span>
@@ -281,7 +305,7 @@ export const MainLayout: React.FC = () => {
               <button
                 type="button"
                 onClick={() => refreshData()}
-                className="px-3 py-1 bg-white border border-red-200 rounded text-xs font-semibold hover:bg-red-100 transition-colors cursor-pointer"
+                className="px-3 py-1 bg-white border border-red-200 rounded-lg text-xs font-semibold hover:bg-red-100 transition-colors cursor-pointer"
               >
                 Retry
               </button>

@@ -5,7 +5,6 @@ import { DataProvider } from './store/DataContext';
 import { MainLayout } from './layouts/MainLayout';
 import { PublicDashboard } from './pages/PublicDashboard';
 import { Login } from './pages/Login';
-import { AdminLogin } from './pages/AdminLogin';
 import { ConfirmEmail } from './pages/ConfirmEmail';
 import { Dashboard } from './pages/Dashboard';
 import { PlaceholderPage } from './pages/PlaceholderPage';
@@ -16,9 +15,9 @@ import { ListingDetail } from './pages/ListingDetail';
 import { Inquiries } from './pages/Inquiries';
 import { MapView } from './pages/MapView';
 import { Reports } from './pages/Reports';
-import { AuditLogs } from './pages/AuditLogs';
-import { UsersPage } from './pages/Users';
+import { Profile } from './pages/Profile';
 import { Role } from './types';
+import { ACTIVE_ROLES } from './utils/rbac';
 import { normalizeAuthRedirectHash } from './utils/authRedirect';
 
 // Normalize incoming Supabase auth fragments (#access_token=... or #error=...)
@@ -26,7 +25,7 @@ normalizeAuthRedirectHash();
 
 const ProtectedRoute = ({
   children,
-  allowedRoles = Object.values(Role),
+  allowedRoles = ACTIVE_ROLES,
 }: {
   children: React.ReactNode;
   allowedRoles?: Role[];
@@ -74,24 +73,6 @@ const RootEntryRoute: React.FC = () => {
   return <MainLayout />;
 };
 
-const AdminLoginRoute: React.FC = () => {
-  const { user, isLoading } = useAuth();
-
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F7FAF7]">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#006B45]" />
-      </div>
-    );
-  }
-
-  if (user && user.role === Role.ADMINISTRATOR) {
-    return <Navigate to="/" replace />;
-  }
-
-  return <AdminLogin />;
-};
-
 export default function App() {
   return (
     <AuthProvider>
@@ -99,7 +80,7 @@ export default function App() {
         <Router>
           <Routes>
             <Route path="/login" element={<Login />} />
-            <Route path="/admin/login" element={<AdminLoginRoute />} />
+            <Route path="/admin/login" element={<Navigate to="/login" replace />} />
             <Route path="/confirm-email" element={<ConfirmEmail />} />
             <Route path="/auth/callback" element={<ConfirmEmail />} />
 
@@ -123,7 +104,7 @@ export default function App() {
               <Route
                 path="biomass-records"
                 element={
-                  <ProtectedRoute allowedRoles={[Role.COORDINATOR, Role.LGU]}>
+                  <ProtectedRoute allowedRoles={[Role.COORDINATOR]}>
                     <BiomassRecords />
                   </ProtectedRoute>
                 }
@@ -131,7 +112,7 @@ export default function App() {
               <Route
                 path="aggregation-hubs"
                 element={
-                  <ProtectedRoute allowedRoles={[Role.COORDINATOR, Role.LGU]}>
+                  <ProtectedRoute allowedRoles={[Role.COORDINATOR]}>
                     <AggregationHubs />
                   </ProtectedRoute>
                 }
@@ -139,7 +120,7 @@ export default function App() {
               <Route
                 path="aggregation"
                 element={
-                  <ProtectedRoute allowedRoles={[Role.COORDINATOR, Role.LGU]}>
+                  <ProtectedRoute allowedRoles={[Role.COORDINATOR]}>
                     <AggregationHubs />
                   </ProtectedRoute>
                 }
@@ -171,35 +152,29 @@ export default function App() {
               <Route
                 path="reports"
                 element={
-                  <ProtectedRoute allowedRoles={[Role.ADMINISTRATOR, Role.COORDINATOR, Role.LGU]}>
+                  <ProtectedRoute allowedRoles={[Role.COORDINATOR]}>
                     <Reports />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="users"
-                element={
-                  <ProtectedRoute allowedRoles={[Role.ADMINISTRATOR]}>
-                    <UsersPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="audit-logs"
-                element={
-                  <ProtectedRoute allowedRoles={[Role.ADMINISTRATOR]}>
-                    <AuditLogs />
                   </ProtectedRoute>
                 }
               />
               <Route
                 path="map"
                 element={
-                  <ProtectedRoute allowedRoles={[Role.COORDINATOR, Role.LGU, Role.BUYER]}>
+                  <ProtectedRoute allowedRoles={[Role.COORDINATOR, Role.BUYER]}>
                     <MapView />
                   </ProtectedRoute>
                 }
               />
+              <Route
+                path="profile"
+                element={
+                  <ProtectedRoute allowedRoles={[Role.COORDINATOR, Role.BUYER]}>
+                    <Profile />
+                  </ProtectedRoute>
+                }
+              />
+              <Route path="users" element={<Navigate to="/" replace />} />
+              <Route path="audit-logs" element={<Navigate to="/" replace />} />
               <Route path="*" element={<PlaceholderPage />} />
             </Route>
           </Routes>

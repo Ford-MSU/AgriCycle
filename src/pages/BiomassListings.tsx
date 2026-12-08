@@ -1,14 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import { Card, CardContent } from '../components/ui/Card';
-import { Button } from '../components/ui/Button';
-import { Location, RecordStatus, AggregationStatus } from '../types';
+import { Link } from 'react-router-dom';
+import { format } from 'date-fns';
+import { Layers, MapPin, PackageSearch } from 'lucide-react';
+import { Location } from '../types';
 import { useAuth } from '../store/AuthContext';
 import { useData } from '../store/DataContext';
 import { LocationFilterSelects } from '../components/LocationSelector';
-import { formatLocationHierarchy, normalizeRegionName } from '../utils/philippineLocations';
-import { Search, Filter, Info, MapPin } from 'lucide-react';
-import { format } from 'date-fns';
-import { Link } from 'react-router-dom';
+import { normalizeRegionName } from '../utils/philippineLocations';
+import { buildBuyerEligibleListings, BuyerListingItem } from '../utils/biomassRules';
+import { PageHeader } from '../components/ui/PageHeader';
+import { AlertBanner } from '../components/ui/AlertBanner';
+import { SearchBar } from '../components/ui/SearchBar';
+import { FilterPanel } from '../components/ui/FilterPanel';
+import { DataTable, DataTableColumn } from '../components/ui/DataTable';
+import { StatusBadge } from '../components/ui/StatusBadge';
+import { Button } from '../components/ui/Button';
+import { EmptyState } from '../components/ui/EmptyState';
+import { LoadingState } from '../components/ui/LoadingState';
 
 const formatSafeDate = (iso?: string, fallback = 'Flexible') => {
   if (!iso) return fallback;
@@ -16,22 +24,25 @@ const formatSafeDate = (iso?: string, fallback = 'Flexible') => {
   return Number.isNaN(d.getTime()) ? fallback : format(d, 'MMM d, yyyy');
 };
 
+type AvailabilityPeriodFilter = 'ALL' | 'ACTIVE_NOW' | 'EXPIRING_30D' | 'FLEXIBLE';
+
 export const BiomassListings: React.FC = () => {
   const { user } = useAuth();
   const {
     records,
+    sources,
+    locations,
     aggregationGroups,
     aggregationMembers,
     referenceData,
     isLoading,
     getBiomassTypes,
-    getRecord,
-    getSource,
-    getLocation,
-    getAggregationMembers,
   } = useData();
+
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
+  const [periodFilter, setPeriodFilter] = useState<AvailabilityPeriodFilter>('ALL');
+  const [conditionFilter, setConditionFilter] = useState('ALL');
   const [locationFilter, setLocationFilter] = useState({
     region: 'ALL',
     province: 'ALL',
@@ -39,126 +50,39 @@ export const BiomassListings: React.FC = () => {
     barangay: 'ALL',
   });
 
-  const activeAggregatedRecordIds = useMemo(
-    () => new Set(aggregationMembers.filter((m) => m.isActive).map((m) => m.biomassRecordId)),
-    [aggregationMembers]
-  );
-
-  // Only validated, non-theoretical, externally available, non-expired records with remaining qty > 0
-  const unaggregatedValidatedRecords = useMemo(() => {
-    const now = new Date();
-    return records.filter((r) => {
-      const remaining = r.remainingQuantity !== undefined ? r.remainingQuantity : r.quantity;
-      const notExpired = !r.availabilityPeriodEnd || new Date(r.availabilityPeriodEnd) >= now;
-      return (
-        r.status === RecordStatus.VALIDATED &&
-        !r.isTheoreticalEstimate &&
-        r.externalAvailability !== 'NOT_AVAILABLE' &&
-        remaining > 0 &&
-        notExpired &&
-        !activeAggregatedRecordIds.has(r.id)
-      );
-    });
-  }, [records, activeAggregatedRecordIds]);
-
-  const activeGroups = useMemo(
-    () => aggregationGroups.filter((g) => g.status === AggregationStatus.ACTIVE),
-    [aggregationGroups]
+  // Centralized eligibility + non-double-counting + compatibility rules (shared with Buyer Dashboard)
+  const eligibleListings = useMemo(
+    () =>
+      buildBuyerEligibleListings({
+        records,
+        sources,
+        locations,
+        aggregationGroups,
+        aggregationMembers,
+        referenceData,
+      }),
+    [records, sources, locations, aggregationGroups, aggregationMembers, referenceData]
   );
 
   const availableLocations = useMemo(() => {
     const locMap = new Map<string, Location>();
-    unaggregatedValidatedRecords.forEach((r) => {
-      const src = getSource(r.sourceId);
-      const loc = src ? getLocation(src.locationId) : getLocation(r.locationId);
-      if (loc) locMap.set(loc.id, loc);
-    });
-    activeGroups.forEach((g) => {
-      getAggregationMembers(g.id).forEach((m) => {
-        const rec = getRecord(m.biomassRecordId);
-        if (rec && rec.status === RecordStatus.VALIDATED) {
-          const src = getSource(rec.sourceId);
-          const loc = src ? getLocation(src.locationId) : getLocation(rec.locationId);
-          if (loc) locMap.set(loc.id, loc);
-        }
+    eligibleListings.forEach((item) => {
+      item.locationsList.forEach((loc) => {
+        if (loc) locMap.set(loc.id, loc);
       });
     });
     return Array.from(locMap.values());
-  }, [unaggregatedValidatedRecords, activeGroups, getSource, getLocation, getAggregationMembers, getRecord]);
+  }, [eligibleListings]);
 
-  if (!user) return null;
-
-  const getGroupTotalsAndLocations = (groupId: string) => {
-    const members = getAggregationMembers(groupId);
-    let total = 0;
-    let unit = '';
-    let isMixed = false;
-    const memberLocs: Location[] = [];
-
-    members.forEach((m) => {
-      const record = getRecord(m.biomassRecordId);
-      if (record && record.status === RecordStatus.VALIDATED) {
-        const recordUnit = referenceData.find((r) => r.id === record.originalUnit)?.label || '';
-        if (!unit) unit = recordUnit;
-        else if (unit !== recordUnit) isMixed = true;
-        total += record.remainingQuantity !== undefined ? record.remainingQuantity : record.quantity;
-
-        const src = getSource(record.sourceId);
-        const loc = src ? getLocation(src.locationId) : getLocation(record.locationId);
-        if (loc) memberLocs.push(loc);
+  const conditionOptions = useMemo(() => {
+    const set = new Set<string>();
+    eligibleListings.forEach((item) => {
+      if (item.conditionLabel && item.conditionLabel !== 'Not specified') {
+        set.add(item.conditionLabel);
       }
     });
-
-    const uniqueCities = Array.from(
-      new Set(memberLocs.map((l) => [l.city, l.province].filter(Boolean).join(', ')).filter(Boolean))
-    );
-    const locationSummary =
-      uniqueCities.length > 0
-        ? `Multiple Validated Sources (${uniqueCities.slice(0, 2).join('; ')}${uniqueCities.length > 2 ? '…' : ''})`
-        : 'Multiple Validated Sources';
-
-    return { total, unit: isMixed ? 'Mixed Units' : unit, memberLocs, locationSummary };
-  };
-
-  const allListings = [
-    ...unaggregatedValidatedRecords.map((r) => {
-      const src = getSource(r.sourceId);
-      const loc = src ? getLocation(src.locationId) : getLocation(r.locationId);
-      return {
-        id: r.id,
-        isGroup: false,
-        title: referenceData.find((ref) => ref.id === r.biomassTypeId)?.label || 'Unknown',
-        biomassTypeId: r.biomassTypeId,
-        sourceName: src?.name,
-        location: formatLocationHierarchy(loc),
-        locationsList: loc ? [loc] : ([] as Location[]),
-        quantity: r.remainingQuantity !== undefined ? r.remainingQuantity : r.quantity,
-        unit: referenceData.find((ref) => ref.id === r.originalUnit)?.label || '',
-        availableFrom: r.availabilityPeriodStart,
-        availableTo: r.availabilityPeriodEnd,
-        updatedAt: r.lastUpdatedDate,
-      };
-    }),
-    ...activeGroups
-      .map((g) => {
-        const totals = getGroupTotalsAndLocations(g.id);
-        return {
-          id: g.id,
-          isGroup: true,
-          title: `${referenceData.find((ref) => ref.id === g.biomassTypeId)?.label || 'Unknown'} (${g.name})`,
-          biomassTypeId: g.biomassTypeId,
-          sourceName: 'Information-Based Consolidation',
-          location: totals.locationSummary,
-          locationsList: totals.memberLocs,
-          quantity: totals.total,
-          unit: totals.unit,
-          availableFrom: g.createdAt,
-          availableTo: undefined,
-          updatedAt: g.updatedAt,
-        };
-      })
-      .filter((g) => g.quantity > 0),
-  ];
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [eligibleListings]);
 
   const hasLocationFilter =
     locationFilter.region !== 'ALL' ||
@@ -166,189 +90,305 @@ export const BiomassListings: React.FC = () => {
     locationFilter.city !== 'ALL' ||
     locationFilter.barangay !== 'ALL';
 
-  const filteredListings = allListings.filter((listing) => {
-    const matchesSearch =
-      listing.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (listing.sourceName && listing.sourceName.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (listing.location && listing.location.toLowerCase().includes(searchTerm.toLowerCase()));
-    const matchesType = typeFilter === 'ALL' || listing.biomassTypeId === typeFilter;
+  const hasActiveFilters =
+    searchTerm.trim() !== '' ||
+    typeFilter !== 'ALL' ||
+    periodFilter !== 'ALL' ||
+    conditionFilter !== 'ALL' ||
+    hasLocationFilter;
 
-    let matchesLocation = true;
-    if (hasLocationFilter) {
-      matchesLocation = listing.locationsList.some(
-        (loc) =>
-          (locationFilter.region === 'ALL' || normalizeRegionName(loc.region) === locationFilter.region) &&
-          (locationFilter.province === 'ALL' || loc.province === locationFilter.province) &&
-          (locationFilter.city === 'ALL' || loc.city === locationFilter.city) &&
-          (locationFilter.barangay === 'ALL' || loc.barangay === locationFilter.barangay)
-      );
-    }
+  const resetAllFilters = () => {
+    setSearchTerm('');
+    setTypeFilter('ALL');
+    setPeriodFilter('ALL');
+    setConditionFilter('ALL');
+    setLocationFilter({ region: 'ALL', province: 'ALL', city: 'ALL', barangay: 'ALL' });
+  };
 
-    return matchesSearch && matchesType && matchesLocation;
-  });
+  const filteredListings = useMemo(() => {
+    const nowMs = Date.now();
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    const term = searchTerm.trim().toLowerCase();
+
+    return eligibleListings.filter((listing) => {
+      const matchesSearch =
+        !term ||
+        listing.title.toLowerCase().includes(term) ||
+        listing.sourceDisplayName.toLowerCase().includes(term) ||
+        listing.generalizedLocation.toLowerCase().includes(term) ||
+        listing.region.toLowerCase().includes(term);
+
+      const matchesType = typeFilter === 'ALL' || listing.biomassTypeId === typeFilter;
+
+      const matchesCondition =
+        conditionFilter === 'ALL' || listing.conditionLabel === conditionFilter;
+
+      let matchesPeriod = true;
+      if (periodFilter === 'ACTIVE_NOW') {
+        const startMs = listing.availableFrom ? new Date(listing.availableFrom).getTime() : null;
+        const endMs = listing.availableTo ? new Date(listing.availableTo).getTime() : null;
+        matchesPeriod =
+          (startMs === null || Number.isNaN(startMs) || startMs <= nowMs) &&
+          (endMs === null || Number.isNaN(endMs) || endMs >= nowMs);
+      } else if (periodFilter === 'EXPIRING_30D') {
+        const endMs = listing.availableTo ? new Date(listing.availableTo).getTime() : null;
+        matchesPeriod =
+          endMs !== null && !Number.isNaN(endMs) && endMs >= nowMs && endMs - nowMs <= thirtyDaysMs;
+      } else if (periodFilter === 'FLEXIBLE') {
+        matchesPeriod = !listing.availableFrom && !listing.availableTo;
+      }
+
+      let matchesLocation = true;
+      if (hasLocationFilter) {
+        matchesLocation = listing.locationsList.some(
+          (loc) =>
+            (locationFilter.region === 'ALL' ||
+              normalizeRegionName(loc.region) === locationFilter.region) &&
+            (locationFilter.province === 'ALL' || loc.province === locationFilter.province) &&
+            (locationFilter.city === 'ALL' || loc.city === locationFilter.city) &&
+            (locationFilter.barangay === 'ALL' || loc.barangay === locationFilter.barangay)
+        );
+      }
+
+      return matchesSearch && matchesType && matchesCondition && matchesPeriod && matchesLocation;
+    });
+  }, [
+    eligibleListings,
+    searchTerm,
+    typeFilter,
+    conditionFilter,
+    periodFilter,
+    hasLocationFilter,
+    locationFilter,
+  ]);
+
+  if (!user) return null;
+
+  const columns: DataTableColumn<BuyerListingItem>[] = [
+    {
+      key: 'type',
+      header: 'Biomass Type',
+      render: (listing) => (
+        <div className="space-y-0.5 min-w-[160px]">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-[#1E3328]">{listing.title}</span>
+            {listing.isGroup && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#EAF4EC] text-[#146B4A] border border-[#C3DFC8] text-[11px] font-semibold">
+                <Layers size={11} />
+                Aggregated
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[#64756A]">Condition: {listing.conditionLabel}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'source',
+      header: 'Source',
+      render: (listing) => (
+        <div className="min-w-[140px]">
+          <p className="font-medium text-[#1E3328]">{listing.sourceDisplayName}</p>
+          <p className="text-xs text-[#64756A]">{listing.sourceCategory}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'location',
+      header: 'Generalized Location',
+      render: (listing) => (
+        <div className="min-w-[160px] flex items-start gap-1.5 text-xs text-[#1E3328]">
+          <MapPin size={13} className="text-[#006B45] shrink-0 mt-0.5" />
+          <span>{listing.generalizedLocation}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'quantity',
+      header: 'Available Quantity',
+      render: (listing) =>
+        listing.isQuantityEstablished && listing.remainingQuantity !== null ? (
+          <div className="tabular-nums whitespace-nowrap">
+            <span className="font-bold text-[#146B4A]">
+              {listing.remainingQuantity.toLocaleString()}
+            </span>{' '}
+            <span className="text-xs text-[#64756A] font-medium">{listing.unitLabel}</span>
+          </div>
+        ) : (
+          <span className="text-xs font-medium text-[#64756A]">Not Established</span>
+        ),
+    },
+    {
+      key: 'period',
+      header: 'Availability Period',
+      render: (listing) => (
+        <span className="text-xs text-[#64756A] tabular-nums whitespace-nowrap">
+          {listing.availableFrom && listing.availableTo
+            ? `${formatSafeDate(listing.availableFrom)} – ${formatSafeDate(listing.availableTo)}`
+            : listing.availableFrom
+            ? `From ${formatSafeDate(listing.availableFrom)}`
+            : listing.availableTo
+            ? `Until ${formatSafeDate(listing.availableTo)}`
+            : 'Flexible'}
+        </span>
+      ),
+    },
+    {
+      key: 'verified',
+      header: 'Last Verified',
+      render: (listing) => (
+        <span className="text-xs text-[#64756A] tabular-nums whitespace-nowrap">
+          {formatSafeDate(listing.lastVerifiedDate, 'Not Recorded')}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (listing) => (
+        <div className="flex flex-wrap gap-1.5 min-w-[150px]">
+          <StatusBadge status={listing.validationStatus} />
+          <StatusBadge status={listing.availabilityStatus} />
+        </div>
+      ),
+    },
+    {
+      key: 'action',
+      header: 'Action',
+      align: 'right',
+      render: (listing) => (
+        <Link to={`/listings/${listing.isGroup ? 'group' : 'record'}/${listing.id}`}>
+          <Button variant="outline" size="sm">
+            View Details
+          </Button>
+        </Link>
+      ),
+    },
+  ];
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900 tracking-tight">Biomass Listings</h2>
-          <p className="text-sm text-agri-earth-500 mt-1">
-            Discover validated and actively grouped biomass availability across the Philippines for non-binding inquiries.
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        title="Biomass Listings"
+        subtitle="Discover validated, current biomass availability eligible for non-binding coordination inquiries."
+        actions={
+          <Link to="/map">
+            <Button variant="outline" size="sm" icon={<MapPin size={15} />}>
+              View on GIS Map
+            </Button>
+          </Link>
+        }
+      />
 
-      <div className="bg-blue-50 border border-blue-100 rounded-lg p-4 flex gap-3 text-blue-800 text-sm">
-        <Info className="shrink-0 mt-0.5 text-blue-500" size={18} />
-        <div className="space-y-1">
-          <p>
-            <strong>Information Purpose Only:</strong> The quantities shown here reflect validated reported information and do{' '}
-            <em>not</em> represent guaranteed supply or completed physical collection.
-          </p>
-          <p>
-            Submitting an inquiry is strictly non-binding and does not constitute a purchase, contract, reservation, payment, or delivery schedule.
-          </p>
-        </div>
-      </div>
+      <AlertBanner variant="info" title="Information Purpose & Non-Binding Inquiries">
+        Quantities displayed represent validated remaining reported information only—not guaranteed physical stock. Submitting an inquiry does not reserve or deduct biomass quantities or create a commercial contract.
+      </AlertBanner>
 
-      <Card>
-        <CardContent className="p-0">
-          <div className="p-4 border-b border-gray-100 space-y-3 bg-gray-50/50">
-            <div className="flex flex-col sm:flex-row gap-4 items-center">
-              <div className="relative flex-1 w-full">
-                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                  <Search size={18} className="text-gray-400" />
-                </div>
-                <input
-                  type="text"
-                  placeholder="Search listings by type, source, barangay, city, province, or region..."
-                  className="block w-full pl-10 pr-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-agri-green-500 focus:border-agri-green-500 bg-white"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                />
-              </div>
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                <Filter size={18} className="text-gray-400" />
-                <select
-                  className="block w-full sm:w-48 pl-3 pr-10 py-2 text-sm border border-gray-200 focus:outline-none focus:ring-agri-green-500 focus:border-agri-green-500 rounded-lg bg-white"
-                  value={typeFilter}
-                  onChange={(e) => setTypeFilter(e.target.value)}
-                >
-                  <option value="ALL">All Biomass Types</option>
-                  {getBiomassTypes().map((bt) => (
-                    <option key={bt.id} value={bt.id}>
-                      {bt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {availableLocations.length > 0 && (
-              <div className="pt-2 border-t border-gray-200/70">
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                    Filter by Location
-                  </span>
-                  {hasLocationFilter && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLocationFilter({ region: 'ALL', province: 'ALL', city: 'ALL', barangay: 'ALL' })
-                      }
-                      className="text-xs font-semibold text-agri-green-700 hover:underline"
-                    >
-                      Clear Location Filters
-                    </button>
-                  )}
-                </div>
-                <LocationFilterSelects
-                  locations={availableLocations}
-                  value={locationFilter}
-                  onChange={setLocationFilter}
-                />
-              </div>
-            )}
+      <FilterPanel
+        title="Search & Filter Eligible Listings"
+        hasActiveFilters={hasActiveFilters}
+        onReset={resetAllFilters}
+      >
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="lg:col-span-2">
+            <SearchBar
+              value={searchTerm}
+              onChange={setSearchTerm}
+              placeholder="Search by biomass type, source label, barangay, city, or province..."
+              ariaLabel="Search biomass listings"
+            />
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-gray-50/50 border-b border-gray-100 text-xs uppercase text-agri-earth-500 font-semibold tracking-wider">
-                  <th className="px-5 py-4">Biomass Type & Source</th>
-                  <th className="px-5 py-4">Reported Quantity</th>
-                  <th className="px-5 py-4">Availability Period</th>
-                  <th className="px-5 py-4">Last Updated</th>
-                  <th className="px-5 py-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 text-sm">
-                {isLoading && filteredListings.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-5 py-8 text-center text-gray-500">
-                      Loading validated listings...
-                    </td>
-                  </tr>
-                ) : filteredListings.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-5 py-8 text-center text-gray-500">
-                      No validated listings found matching your criteria.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredListings.map((listing) => (
-                    <tr key={listing.id} className="hover:bg-agri-green-50/30 transition-colors">
-                      <td className="px-5 py-4">
-                        <div className="flex items-center gap-2">
-                          <p className="font-medium text-gray-900">{listing.title}</p>
-                          {listing.isGroup && (
-                            <span className="text-[10px] bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded font-semibold uppercase">
-                              Group
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-agri-earth-500 mt-0.5">{listing.sourceName}</p>
-                        <p className="text-xs text-agri-earth-400 flex items-center gap-1 mt-0.5">
-                          <MapPin size={10} className="shrink-0" /> {listing.location}
-                        </p>
-                      </td>
-                      <td className="px-5 py-4">
-                        {listing.unit === 'Mixed Units' ? (
-                          <span className="text-gray-500 italic">Mixed Units</span>
-                        ) : (
-                          <>
-                            <span className="font-semibold text-gray-900">{listing.quantity.toLocaleString()}</span>
-                            <span className="text-xs text-agri-earth-500 ml-1">{listing.unit}</span>
-                          </>
-                        )}
-                      </td>
-                      <td className="px-5 py-4 text-agri-earth-600 text-xs">
-                        {listing.availableFrom && listing.availableTo
-                          ? `${formatSafeDate(listing.availableFrom)} – ${formatSafeDate(listing.availableTo)}`
-                          : listing.availableFrom
-                          ? `From ${formatSafeDate(listing.availableFrom)} (Flexible)`
-                          : listing.availableTo
-                          ? `Until ${formatSafeDate(listing.availableTo)}`
-                          : 'Immediate & Flexible'}
-                      </td>
-                      <td className="px-5 py-4 text-agri-earth-500 text-xs">
-                        {formatSafeDate(listing.updatedAt)}
-                      </td>
-                      <td className="px-5 py-4 text-right">
-                        <Link to={`/listings/${listing.isGroup ? 'group' : 'record'}/${listing.id}`}>
-                          <Button variant="outline" size="sm" className="text-xs">
-                            View Details
-                          </Button>
-                        </Link>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+          <div>
+            <select
+              aria-label="Filter by Biomass Type"
+              className="w-full h-10 px-3 text-sm border border-[#E2EAE3] rounded-lg bg-white text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+            >
+              <option value="ALL">All Biomass Types</option>
+              {getBiomassTypes().map((bt) => (
+                <option key={bt.id} value={bt.id}>
+                  {bt.label}
+                </option>
+              ))}
+            </select>
           </div>
-        </CardContent>
-      </Card>
+
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              aria-label="Filter by Availability Period"
+              className="w-full h-10 px-2.5 text-sm border border-[#E2EAE3] rounded-lg bg-white text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
+              value={periodFilter}
+              onChange={(e) => setPeriodFilter(e.target.value as AvailabilityPeriodFilter)}
+            >
+              <option value="ALL">All Periods</option>
+              <option value="ACTIVE_NOW">Active Now</option>
+              <option value="EXPIRING_30D">Within 30 Days</option>
+              <option value="FLEXIBLE">Flexible Period</option>
+            </select>
+
+            <select
+              aria-label="Filter by Condition"
+              className="w-full h-10 px-2.5 text-sm border border-[#E2EAE3] rounded-lg bg-white text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
+              value={conditionFilter}
+              onChange={(e) => setConditionFilter(e.target.value)}
+            >
+              <option value="ALL">All Conditions</option>
+              {conditionOptions.map((cond) => (
+                <option key={cond} value={cond}>
+                  {cond}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {availableLocations.length > 0 && (
+          <div className="pt-3 mt-3 border-t border-[#E2EAE3]">
+            <p className="text-xs font-semibold text-[#64756A] uppercase tracking-wider mb-2">
+              Filter by Location
+            </p>
+            <LocationFilterSelects
+              locations={availableLocations}
+              value={locationFilter}
+              onChange={setLocationFilter}
+            />
+          </div>
+        )}
+      </FilterPanel>
+
+      <div className="flex items-center justify-between text-xs text-[#64756A]">
+        <span className="tabular-nums">
+          Showing <strong className="text-[#1E3328]">{filteredListings.length}</strong> of{' '}
+          <strong className="text-[#1E3328]">{eligibleListings.length}</strong> eligible listings
+        </span>
+        <span>Validated &middot; Current &middot; Externally Available</span>
+      </div>
+
+      {isLoading && eligibleListings.length === 0 ? (
+        <LoadingState label="Loading eligible biomass listings..." />
+      ) : (
+        <DataTable
+          columns={columns}
+          data={filteredListings}
+          keyExtractor={(item) => `${item.isGroup ? 'group' : 'record'}-${item.id}`}
+          emptyState={
+            <EmptyState
+              icon={<PackageSearch size={22} />}
+              title="No matching eligible listings"
+              description="Only validated, current biomass listings with compatible availability information are shown here. Try adjusting or resetting your filters."
+              action={
+                hasActiveFilters ? (
+                  <Button variant="outline" size="sm" onClick={resetAllFilters}>
+                    Reset All Filters
+                  </Button>
+                ) : undefined
+              }
+            />
+          }
+        />
+      )}
     </div>
   );
 };

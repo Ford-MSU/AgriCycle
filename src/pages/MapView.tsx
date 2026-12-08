@@ -5,13 +5,20 @@ import { SafeMapController } from '../components/SafeMapController';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { Button } from '../components/ui/Button';
+import { PageHeader } from '../components/ui/PageHeader';
+import { AlertBanner } from '../components/ui/AlertBanner';
 import { Location, RecordStatus, Role } from '../types';
 import { useAuth } from '../store/AuthContext';
 import { useData } from '../store/DataContext';
 import { hasPermission, Permission } from '../utils/rbac';
+import {
+  evaluateRecordEligibility,
+  generalizeCoordinates,
+  isCoordinatorOperationalRecord,
+} from '../utils/biomassRules';
 import { LocationFilterSelects } from '../components/LocationSelector';
 import { formatLocationHierarchy, normalizeRegionName } from '../utils/philippineLocations';
-import { Filter, MapPin, Edit3, X, AlertCircle, RotateCcw } from 'lucide-react';
+import { Filter, MapPin, Edit3, X, AlertCircle, RotateCcw, Shield } from 'lucide-react';
 import { format } from 'date-fns';
 import { useSearchParams, Link } from 'react-router-dom';
 import L from 'leaflet';
@@ -23,20 +30,33 @@ L.Icon.Default.mergeOptions({
   shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
 });
 
-const createStatusIcon = (status: RecordStatus) => {
-  let colorClass = 'bg-gray-400';
-  if (status === RecordStatus.VALIDATED) colorClass = 'bg-agri-green-500';
-  if (status === RecordStatus.UNDER_REVIEW || status === RecordStatus.SUBMITTED) colorClass = 'bg-yellow-500';
-  if (status === RecordStatus.STALE) colorClass = 'bg-purple-500';
-  if (status === RecordStatus.UNAVAILABLE) colorClass = 'bg-red-500';
+const createStatusIcon = (status: RecordStatus, isBuyerEligible: boolean) => {
+  let color = '#64756A';
+  if (isBuyerEligible && status === RecordStatus.VALIDATED) {
+    color = '#006B45';
+  } else if (status === RecordStatus.VALIDATED) {
+    color = '#0284C7';
+  } else if (status === RecordStatus.UNDER_REVIEW || status === RecordStatus.SUBMITTED) {
+    color = '#D97706';
+  } else if (status === RecordStatus.STALE || status === RecordStatus.RETURNED) {
+    color = '#BE123C';
+  } else if (status === RecordStatus.UNAVAILABLE || status === RecordStatus.REJECTED) {
+    color = '#6B7280';
+  }
 
   return L.divIcon({
     className: 'custom-leaflet-marker',
-    html: `<div class="w-6 h-6 rounded-full border-2 border-white shadow-md ${colorClass} flex items-center justify-center"></div>`,
-    iconSize: [24, 24],
-    iconAnchor: [12, 12],
-    popupAnchor: [0, -12],
+    html: `<div style="width:22px;height:22px;border-radius:9999px;background:${color};border:2.5px solid #FFFFFF;box-shadow:0 2px 6px rgba(0,45,28,0.32);"></div>`,
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+    popupAnchor: [0, -11],
   });
+};
+
+const formatSafeDate = (iso?: string, fallback = 'Flexible') => {
+  if (!iso) return fallback;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? fallback : format(d, 'MMM d, yyyy');
 };
 
 // Philippines geographic center and nationwide zoom
@@ -59,6 +79,7 @@ export const MapView: React.FC = () => {
 
   const [activeBiomassType, setActiveBiomassType] = useState<string>('ALL');
   const [activeStatus, setActiveStatus] = useState<string>('ALL');
+  const [availabilityFilter, setAvailabilityFilter] = useState<string>('ALL');
   const [locationFilter, setLocationFilter] = useState({
     region: 'ALL',
     province: 'ALL',
@@ -75,58 +96,85 @@ export const MapView: React.FC = () => {
   const [coordError, setCoordError] = useState('');
   const [isSavingCoords, setIsSavingCoords] = useState(false);
 
-  const isValidatedOnlyRole = user?.role === Role.BUYER || user?.role === Role.LGU;
+  const isBuyerRole = user?.role === Role.BUYER;
 
-  // Retrieve role-authorized records (prior to location filtering so filter dropdowns reflect available areas)
-  const roleAuthorizedRecords = useMemo(() => {
+  // Evaluate all records against role-based rules
+  const roleAuthorizedItems = useMemo(() => {
     if (!user) return [];
-    let list = records;
+    let list = records.filter((r) => isCoordinatorOperationalRecord(r));
 
     if (groupIdFilter) {
       const memberRecordIds = getAggregationMembers(groupIdFilter).map((m) => m.biomassRecordId);
       list = list.filter((r) => memberRecordIds.includes(r.id));
-      if (isValidatedOnlyRole) {
-        list = list.filter((r) => r.status === RecordStatus.VALIDATED);
-      }
-    } else if (user.role === Role.BUYER) {
-      list = list.filter((r) => {
-        const remaining = r.remainingQuantity !== undefined ? r.remainingQuantity : r.quantity;
-        return (
-          r.status === RecordStatus.VALIDATED &&
-          !r.isTheoreticalEstimate &&
-          r.externalAvailability !== 'NOT_AVAILABLE' &&
-          remaining > 0
-        );
-      });
-    } else if (user.role === Role.LGU) {
-      list = list.filter((r) => r.status === RecordStatus.VALIDATED);
     }
 
-    return list;
-  }, [user, records, groupIdFilter, isValidatedOnlyRole, getAggregationMembers]);
+    return list
+      .map((record) => {
+        const source = getSource(record.sourceId);
+        const location = source ? getLocation(source.locationId) : getLocation(record.locationId);
+        const eligibility = evaluateRecordEligibility(record, referenceData, source, location);
+        return { record, source, location, eligibility };
+      })
+      .filter(({ eligibility }) => {
+        if (isBuyerRole) {
+          return eligibility.isBuyerEligible;
+        }
+        return true;
+      });
+  }, [user, records, groupIdFilter, isBuyerRole, referenceData, getAggregationMembers, getSource, getLocation]);
 
   // Unique active locations available across role-authorized records
   const availableFilterLocations = useMemo(() => {
     const locMap = new Map<string, Location>();
-    roleAuthorizedRecords.forEach((rec) => {
-      const src = getSource(rec.sourceId);
-      const loc = src ? getLocation(src.locationId) : getLocation(rec.locationId);
-      if (loc) locMap.set(loc.id, loc);
+    roleAuthorizedItems.forEach(({ location }) => {
+      if (location) locMap.set(location.id, location);
     });
     return Array.from(locMap.values());
-  }, [roleAuthorizedRecords, getSource, getLocation]);
+  }, [roleAuthorizedItems]);
 
   const enriched = useMemo(() => {
-    return roleAuthorizedRecords
-      .filter((r) => {
-        if (activeBiomassType !== 'ALL' && r.biomassTypeId !== activeBiomassType) return false;
-        if (!isValidatedOnlyRole && activeStatus !== 'ALL' && r.status !== activeStatus) return false;
+    const now = Date.now();
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+
+    return roleAuthorizedItems
+      .filter(({ record, eligibility }) => {
+        if (activeBiomassType !== 'ALL' && record.biomassTypeId !== activeBiomassType) return false;
+
+        if (!isBuyerRole && activeStatus !== 'ALL') {
+          if (activeStatus === 'ELIGIBLE_LISTING') {
+            if (!eligibility.isBuyerEligible) return false;
+          } else if (activeStatus === RecordStatus.STALE) {
+            if (
+              record.status !== RecordStatus.STALE &&
+              eligibility.recordCurrency !== 'Stale' &&
+              eligibility.recordCurrency !== 'Expired'
+            ) {
+              return false;
+            }
+          } else if (record.status !== activeStatus) {
+            return false;
+          }
+        }
+
+        if (availabilityFilter !== 'ALL') {
+          const startMs = record.availabilityPeriodStart
+            ? new Date(record.availabilityPeriodStart).getTime()
+            : null;
+          const endMs = record.availabilityPeriodEnd
+            ? new Date(record.availabilityPeriodEnd).getTime()
+            : null;
+
+          if (availabilityFilter === 'ACTIVE_NOW') {
+            if (startMs && startMs > now) return false;
+            if (endMs && endMs < now) return false;
+          } else if (availabilityFilter === 'EXPIRING_30D') {
+            if (!endMs || endMs < now || endMs > now + thirtyDaysMs) return false;
+          } else if (availabilityFilter === 'FLEXIBLE') {
+            if (record.availabilityPeriodStart || record.availabilityPeriodEnd) return false;
+          }
+        }
+
         return true;
-      })
-      .map((record) => {
-        const source = getSource(record.sourceId);
-        const location = source ? getLocation(source.locationId) : getLocation(record.locationId);
-        return { record, source, location };
       })
       .filter(({ location }) => {
         const hasLocationFilter =
@@ -137,7 +185,10 @@ export const MapView: React.FC = () => {
         if (!hasLocationFilter) return true;
         if (!location) return false;
 
-        if (locationFilter.region !== 'ALL' && normalizeRegionName(location.region) !== locationFilter.region) {
+        if (
+          locationFilter.region !== 'ALL' &&
+          normalizeRegionName(location.region) !== locationFilter.region
+        ) {
           return false;
         }
         if (locationFilter.province !== 'ALL' && location.province !== locationFilter.province) {
@@ -152,13 +203,12 @@ export const MapView: React.FC = () => {
         return true;
       });
   }, [
-    roleAuthorizedRecords,
+    roleAuthorizedItems,
     activeBiomassType,
     activeStatus,
-    isValidatedOnlyRole,
+    availabilityFilter,
+    isBuyerRole,
     locationFilter,
-    getSource,
-    getLocation,
   ]);
 
   const mappedPointsWithOffsets = useMemo(() => {
@@ -171,14 +221,21 @@ export const MapView: React.FC = () => {
 
     const coordGroups = new Map<string, number>();
     valid.forEach((item) => {
-      const key = `${item.location!.coordinates!.lat.toFixed(5)},${item.location!.coordinates!.lng.toFixed(5)}`;
+      const coords = item.location!.coordinates!;
+      const [baseLat, baseLng] = isBuyerRole
+        ? generalizeCoordinates(coords.lat, coords.lng, item.location?.coordinatePrecision)
+        : [coords.lat, coords.lng];
+      const key = `${baseLat.toFixed(5)},${baseLng.toFixed(5)}`;
       coordGroups.set(key, (coordGroups.get(key) || 0) + 1);
     });
 
     const seenInGroup = new Map<string, number>();
     return valid.map((item) => {
-      const baseLat = item.location!.coordinates!.lat;
-      const baseLng = item.location!.coordinates!.lng;
+      const coords = item.location!.coordinates!;
+      const [baseLat, baseLng] = isBuyerRole
+        ? generalizeCoordinates(coords.lat, coords.lng, item.location?.coordinatePrecision)
+        : [coords.lat, coords.lng];
+
       const key = `${baseLat.toFixed(5)},${baseLng.toFixed(5)}`;
       const totalAtCoord = coordGroups.get(key) || 1;
       const idxInCoord = seenInGroup.get(key) || 0;
@@ -188,7 +245,7 @@ export const MapView: React.FC = () => {
       let displayLng = baseLng;
       if (totalAtCoord > 1) {
         const angle = (2 * Math.PI * idxInCoord) / totalAtCoord;
-        const radius = 0.00025;
+        const radius = isBuyerRole ? 0.0012 : 0.00025;
         displayLat = baseLat + radius * Math.cos(angle);
         displayLng = baseLng + radius * Math.sin(angle);
       }
@@ -199,7 +256,7 @@ export const MapView: React.FC = () => {
         sharedCoordCount: totalAtCoord,
       };
     });
-  }, [enriched]);
+  }, [enriched, isBuyerRole]);
 
   const unmappedItems = useMemo(
     () =>
@@ -212,6 +269,11 @@ export const MapView: React.FC = () => {
     [enriched]
   );
 
+  const fitPoints = useMemo(
+    () => mappedPointsWithOffsets.map((p) => p.displayPosition),
+    [mappedPointsWithOffsets]
+  );
+
   if (!user) return null;
 
   const canManageMap = hasPermission(user.role, Permission.MANAGE_MAP_INFO);
@@ -221,15 +283,15 @@ export const MapView: React.FC = () => {
     locationFilter.city !== 'ALL' ||
     locationFilter.barangay !== 'ALL';
 
-  const fitPoints = useMemo(
-    () => mappedPointsWithOffsets.map((p) => p.displayPosition),
-    [mappedPointsWithOffsets]
-  );
   const fitKey =
     mappedPointsWithOffsets.map((p) => p.record.id).join('|') +
-    `|${locationFilter.region}|${locationFilter.province}|${locationFilter.city}|${locationFilter.barangay}|${activeBiomassType}|${activeStatus}`;
+    `|${locationFilter.region}|${locationFilter.province}|${locationFilter.city}|${locationFilter.barangay}|${activeBiomassType}|${activeStatus}|${availabilityFilter}`;
 
-  const openCoordinateEditor = (locId: string, label: string, current?: { lat: number; lng: number }) => {
+  const openCoordinateEditor = (
+    locId: string,
+    label: string,
+    current?: { lat: number; lng: number }
+  ) => {
     setEditingLocId(locId);
     setEditingLocLabel(label);
     setLatInput(current ? String(current.lat) : '');
@@ -271,61 +333,68 @@ export const MapView: React.FC = () => {
   const handleResetAllFiltersAndView = () => {
     setActiveBiomassType('ALL');
     setActiveStatus('ALL');
+    setAvailabilityFilter('ALL');
     setLocationFilter({ region: 'ALL', province: 'ALL', city: 'ALL', barangay: 'ALL' });
     setResetCounter((c) => c + 1);
   };
 
   return (
-    <div className="flex flex-col md:h-[calc(100vh-8rem)] md:min-h-[560px]">
-      <div className="mb-4 flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900 tracking-tight">
-            {groupIdFilter ? `GIS Map: Group ${groupIdFilter}` : 'GIS / Biomass Map (Philippines)'}
-          </h2>
-          <p className="text-sm text-agri-earth-500 mt-1">
-            {isValidatedOnlyRole
-              ? 'Read-only spatial visibility of validated barangay-level biomass sources across the Philippines.'
-              : 'Philippines-wide spatial visibility and GPS coordinate management for recorded biomass sources.'}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<RotateCcw size={14} />}
-            onClick={handleResetAllFiltersAndView}
-          >
-            Reset Philippines View
-          </Button>
-          {groupIdFilter && (
-            <Link to="/aggregation-hubs">
-              <Button variant="outline" size="sm">
-                Back to Biomass Aggregation
-              </Button>
-            </Link>
-          )}
-        </div>
-      </div>
+    <div className="flex flex-col md:h-[calc(100vh-8rem)] md:min-h-[580px] space-y-4">
+      <PageHeader
+        title={groupIdFilter ? `GIS Map: Group ${groupIdFilter}` : 'GIS & Biomass Map (Philippines)'}
+        subtitle={
+          isBuyerRole
+            ? 'Generalized spatial visibility of eligible, current, validated biomass listings across the Philippines.'
+            : 'Philippines-wide administrative GIS map with coordinate precision labels and operational validation status.'
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<RotateCcw size={14} />}
+              onClick={handleResetAllFiltersAndView}
+            >
+              Reset Map &amp; Filters
+            </Button>
+            {groupIdFilter && (
+              <Link to="/aggregation-hubs">
+                <Button variant="outline" size="sm">
+                  Back to Aggregation
+                </Button>
+              </Link>
+            )}
+          </div>
+        }
+      />
 
       <div className="flex flex-col md:flex-row gap-4 md:flex-1 md:min-h-0">
         {/* Sidebar Filters & Pending Coordinates */}
-        <Card className="md:w-80 shrink-0 md:h-full max-h-[420px] md:max-h-none overflow-y-auto">
-          <CardHeader className="pb-3 border-b border-gray-100">
-            <CardTitle className="text-sm flex items-center gap-2">
-              <Filter size={16} /> Map Filters ({mappedPointsWithOffsets.length} Plotted)
+        <Card className="md:w-80 shrink-0 md:h-full max-h-[440px] md:max-h-none overflow-y-auto">
+          <CardHeader className="pb-3 border-b border-[#E2EAE3]">
+            <CardTitle className="text-sm flex items-center gap-2 text-[#1E3328] tabular-nums">
+              <Filter size={15} className="text-[#006B45]" />
+              Map Filters ({mappedPointsWithOffsets.length} Plotted)
             </CardTitle>
           </CardHeader>
           <CardContent className="p-4 space-y-4">
-            <div className="space-y-2.5 pb-3 border-b border-gray-100">
+            <div className="space-y-2.5 pb-3 border-b border-[#E2EAE3]">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-gray-700 uppercase">Location Filter</span>
+                <span className="text-xs font-semibold text-[#1E3328] uppercase tracking-wider">
+                  Philippine Hierarchy
+                </span>
                 {hasLocationFilter && (
                   <button
                     type="button"
                     onClick={() =>
-                      setLocationFilter({ region: 'ALL', province: 'ALL', city: 'ALL', barangay: 'ALL' })
+                      setLocationFilter({
+                        region: 'ALL',
+                        province: 'ALL',
+                        city: 'ALL',
+                        barangay: 'ALL',
+                      })
                     }
-                    className="text-[11px] font-semibold text-agri-green-700 hover:underline"
+                    className="text-[11px] font-semibold text-[#006B45] hover:underline cursor-pointer"
                   >
                     Clear
                   </button>
@@ -340,9 +409,11 @@ export const MapView: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-gray-700 uppercase mb-2">Biomass Type</label>
+              <label className="block text-xs font-semibold text-[#1E3328] uppercase tracking-wider mb-1.5">
+                Biomass Type
+              </label>
               <select
-                className="w-full p-2 border border-gray-200 rounded text-sm focus:ring-agri-green-500 focus:border-agri-green-500 bg-white"
+                className="w-full h-9 px-2.5 border border-[#E2EAE3] rounded-lg text-sm bg-white text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
                 value={activeBiomassType}
                 onChange={(e) => setActiveBiomassType(e.target.value)}
               >
@@ -355,56 +426,86 @@ export const MapView: React.FC = () => {
               </select>
             </div>
 
-            {!isValidatedOnlyRole ? (
+            <div>
+              <label className="block text-xs font-semibold text-[#1E3328] uppercase tracking-wider mb-1.5">
+                Availability Period
+              </label>
+              <select
+                className="w-full h-9 px-2.5 border border-[#E2EAE3] rounded-lg text-sm bg-white text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
+                value={availabilityFilter}
+                onChange={(e) => setAvailabilityFilter(e.target.value)}
+              >
+                <option value="ALL">All Availability Periods</option>
+                <option value="ACTIVE_NOW">Currently Active Window</option>
+                <option value="EXPIRING_30D">Ending Within 30 Days</option>
+                <option value="FLEXIBLE">Unspecified / Flexible Window</option>
+              </select>
+            </div>
+
+            {!isBuyerRole ? (
               <div>
-                <label className="block text-xs font-semibold text-gray-700 uppercase mb-2">Validation Status</label>
+                <label className="block text-xs font-semibold text-[#1E3328] uppercase tracking-wider mb-1.5">
+                  Validation / Eligibility Status
+                </label>
                 <select
-                  className="w-full p-2 border border-gray-200 rounded text-sm focus:ring-agri-green-500 focus:border-agri-green-500 bg-white"
+                  className="w-full h-9 px-2.5 border border-[#E2EAE3] rounded-lg text-sm bg-white text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
                   value={activeStatus}
                   onChange={(e) => setActiveStatus(e.target.value)}
                 >
-                  <option value="ALL">All Statuses</option>
-                  <option value={RecordStatus.VALIDATED}>Validated Only</option>
-                  <option value={RecordStatus.SUBMITTED}>Submitted</option>
+                  <option value="ALL">All Operational Records</option>
+                  <option value="ELIGIBLE_LISTING">Eligible Buyer Listings Only</option>
+                  <option value={RecordStatus.VALIDATED}>Validated (All Currencies)</option>
+                  <option value={RecordStatus.SUBMITTED}>Pending Validation</option>
                   <option value={RecordStatus.UNDER_REVIEW}>Under Review</option>
-                  <option value={RecordStatus.STALE}>Stale</option>
+                  <option value={RecordStatus.STALE}>Stale / Expired</option>
+                  <option value={RecordStatus.RETURNED}>Returned for Correction</option>
                 </select>
               </div>
             ) : (
-              <div className="p-2.5 bg-blue-50 border border-blue-100 rounded text-xs text-blue-800">
-                Showing <strong>Validated</strong> biomass records only (Read-Only).
+              <div className="p-3 bg-[#EAF4EC] border border-[#C3DFC8] rounded-lg text-xs text-[#146B4A] flex items-start gap-2">
+                <Shield size={14} className="shrink-0 mt-0.5" />
+                <span>
+                  Showing generalized locations for currently eligible, validated biomass listings only. Exact site coordinates and internal notes are hidden.
+                </span>
               </div>
             )}
 
-            <div className="pt-3 border-t border-gray-100">
-              <p className="text-xs text-agri-earth-500 italic">
-                Note: Only sources with recorded GPS coordinates are plotted on the map. Map presence does not guarantee current supply.
-              </p>
-
-              <div className="mt-3 space-y-2">
-                <div className="flex items-center gap-2 text-xs">
-                  <div className="w-3 h-3 rounded-full bg-agri-green-500 border border-white shrink-0"></div>
-                  <span>Validated</span>
+            {/* Map Legend */}
+            <div className="pt-3 border-t border-[#E2EAE3] space-y-2.5">
+              <span className="text-xs font-semibold text-[#1E3328] uppercase tracking-wider block">
+                Map Legend
+              </span>
+              <div className="space-y-1.5 text-xs text-[#1E3328]">
+                <div className="flex items-center gap-2">
+                  <span className="w-3 h-3 rounded-full bg-[#006B45] border border-white shadow-sm shrink-0" />
+                  <span>Validated &amp; Eligible Listing</span>
                 </div>
-                {!isValidatedOnlyRole && (
+                {!isBuyerRole && (
                   <>
-                    <div className="flex items-center gap-2 text-xs">
-                      <div className="w-3 h-3 rounded-full bg-yellow-500 border border-white shrink-0"></div>
-                      <span>Submitted / Under Review</span>
+                    <div className="flex items-center gap-2">
+                      <span className="w-3 h-3 rounded-full bg-[#0284C7] border border-white shadow-sm shrink-0" />
+                      <span>Validated (Not Listed / Expired)</span>
                     </div>
-                    <div className="flex items-center gap-2 text-xs">
-                      <div className="w-3 h-3 rounded-full bg-purple-500 border border-white shrink-0"></div>
-                      <span>Stale</span>
+                    <div className="flex items-center gap-2">
+                      <span className="w-3 h-3 rounded-full bg-[#D97706] border border-white shadow-sm shrink-0" />
+                      <span>Pending Validation / Under Review</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-3 h-3 rounded-full bg-[#BE123C] border border-white shadow-sm shrink-0" />
+                      <span>Stale / Returned</span>
                     </div>
                   </>
                 )}
               </div>
+              <p className="text-[11px] text-[#64756A] leading-relaxed">
+                Only records with recorded coordinates are plotted. Coordinates are never fabricated, and map pins distinguish exact site GPS from generalized or barangay centroids.
+              </p>
             </div>
 
             {unmappedItems.length > 0 && (
-              <div className="pt-3 border-t border-gray-100 space-y-2">
-                <p className="text-xs font-semibold text-gray-700 uppercase">
-                  Pending GPS Coordinates ({unmappedItems.length})
+              <div className="pt-3 border-t border-[#E2EAE3] space-y-2">
+                <p className="text-xs font-semibold text-[#1E3328] uppercase tracking-wider tabular-nums">
+                  Missing GPS Coordinates ({unmappedItems.length})
                 </p>
                 <div className="space-y-2">
                   {unmappedItems.map((item) => {
@@ -415,12 +516,14 @@ export const MapView: React.FC = () => {
                         key={item.record.id}
                         className="p-2.5 bg-amber-50/70 border border-amber-200 rounded-lg text-xs space-y-1"
                       >
-                        <p className="font-semibold text-gray-900">{item.source?.name || item.record.id}</p>
-                        <p className="text-gray-600">
+                        <p className="font-semibold text-[#1E3328]">
+                          {isBuyerRole ? `${typeLabel} (${item.record.id})` : item.source?.name || item.record.id}
+                        </p>
+                        <p className="text-[#64756A]">
                           {typeLabel} &bull; {locDisplay}
                         </p>
                         <span className="inline-block text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
-                          Coordinates Not Yet Recorded
+                          Coordinates Not Recorded
                         </span>
                         {canManageMap && item.location && (
                           <div className="pt-1">
@@ -433,7 +536,7 @@ export const MapView: React.FC = () => {
                                   item.location!.coordinates
                                 )
                               }
-                              className="text-[11px] font-semibold text-agri-green-700 hover:text-agri-green-800 flex items-center gap-1"
+                              className="text-[11px] font-semibold text-[#006B45] hover:underline flex items-center gap-1 cursor-pointer"
                             >
                               <MapPin size={11} /> Add GPS Coordinates
                             </button>
@@ -449,7 +552,7 @@ export const MapView: React.FC = () => {
         </Card>
 
         {/* Map Container */}
-        <div className="w-full h-[440px] shrink-0 md:w-auto md:flex-1 md:h-full md:min-h-0 bg-gray-100 rounded-xl border border-gray-200 overflow-hidden relative z-0 shadow-inner">
+        <div className="w-full h-[460px] shrink-0 md:w-auto md:flex-1 md:h-full md:min-h-0 bg-[#F7FAF7] rounded-xl border border-[#E2EAE3] overflow-hidden relative z-0">
           <MapContainer
             center={INITIAL_CENTER}
             zoom={INITIAL_ZOOM}
@@ -472,9 +575,9 @@ export const MapView: React.FC = () => {
               resetCounter={resetCounter}
               defaultCenter={INITIAL_CENTER}
               defaultZoom={INITIAL_ZOOM}
-              singlePointZoom={13}
+              singlePointZoom={isBuyerRole ? 11 : 13}
               fitBoundsPadding={[48, 48]}
-              fitBoundsMaxZoom={14}
+              fitBoundsMaxZoom={isBuyerRole ? 12 : 14}
               resetMode="default"
             />
 
@@ -483,80 +586,98 @@ export const MapView: React.FC = () => {
 
               const type = referenceData.find((r) => r.id === item.record.biomassTypeId)?.label;
               const unit = referenceData.find((r) => r.id === item.record.originalUnit)?.label;
-              const availQty =
-                item.record.remainingQuantity !== undefined ? item.record.remainingQuantity : item.record.quantity;
-              const isAvailableToMarket = item.record.externalAvailability !== 'NOT_AVAILABLE';
               const fullLoc = formatLocationHierarchy(item.location);
-              const precisionLabel =
-                item.location.coordinatePrecision === 'BARANGAY_CENTROID'
-                  ? 'Approx. Barangay Centroid'
-                  : 'Exact Site GPS';
+
+              const precisionLabel = isBuyerRole
+                ? 'Generalized Location (~1 km Area)'
+                : item.location.coordinatePrecision === 'BARANGAY_CENTROID'
+                ? 'Approximate Point (Barangay Centroid)'
+                : 'Exact Source Coordinates';
 
               return (
                 <Marker
                   key={`${item.record.id}-${index}`}
                   position={item.displayPosition}
-                  icon={createStatusIcon(item.record.status)}
+                  icon={createStatusIcon(item.record.status, item.eligibility.isBuyerEligible)}
                 >
                   <Popup className="agricycle-popup">
-                    <div className="p-1 min-w-[225px]">
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <StatusBadge status={item.record.status} />
-                        <span
-                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                            isAvailableToMarket
-                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                              : 'bg-gray-100 text-gray-600'
-                          }`}
-                        >
-                          {isAvailableToMarket ? 'Market Available' : 'Internal Only'}
-                        </span>
+                    <div className="p-1 min-w-[240px] space-y-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusBadge status={item.eligibility.validationStatus} />
+                        <StatusBadge status={item.eligibility.availabilityStatus} />
+                        <StatusBadge status={item.eligibility.recordCurrency} />
                       </div>
-                      <h3 className="font-bold text-gray-900">{type}</h3>
-                      <div className="text-xs text-agri-earth-700 mb-2 border-b border-gray-100 pb-1.5 space-y-0.5">
-                        <p className="font-semibold text-gray-800">{item.source?.name}</p>
-                        <p className="text-[11px] text-gray-600">{fullLoc}</p>
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="text-[10px] text-gray-500">
-                            {item.location.coordinates.lat.toFixed(4)}, {item.location.coordinates.lng.toFixed(4)}
-                          </span>
-                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-gray-100 text-gray-700">
-                            {precisionLabel}
+
+                      <div>
+                        <h3 className="font-bold text-[#1E3328] text-sm">{type}</h3>
+                        {!isBuyerRole && item.source?.name && (
+                          <p className="text-xs font-semibold text-[#1E3328]">{item.source.name}</p>
+                        )}
+                        <p className="text-[11px] text-[#64756A]">{fullLoc}</p>
+                      </div>
+
+                      <div className="border-t border-b border-[#E2EAE3] py-1.5 space-y-1 text-xs">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-[#64756A]">Remaining Reported:</span>
+                          <span className="font-bold text-[#146B4A] tabular-nums">
+                            {item.eligibility.remainingQuantity.isEstablished &&
+                            item.eligibility.remainingQuantity.quantity !== null
+                              ? `${item.eligibility.remainingQuantity.quantity.toLocaleString()} ${unit}`
+                              : 'Not Established'}
                           </span>
                         </div>
+                        <div className="flex justify-between gap-2 text-[#64756A]">
+                          <span>Total Reported:</span>
+                          <span className="tabular-nums">
+                            {item.record.quantity.toLocaleString()} {unit}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 text-[#64756A]">
+                          <span>Reporting / Avail:</span>
+                          <span className="tabular-nums text-right">
+                            {item.record.referencePeriod ||
+                              (item.record.availabilityPeriodEnd
+                                ? `Until ${formatSafeDate(item.record.availabilityPeriodEnd)}`
+                                : 'Flexible')}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2 text-[#64756A]">
+                          <span>Last Verification:</span>
+                          <span className="tabular-nums">
+                            {formatSafeDate(item.record.validationDate, 'Pending')}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1 text-[10px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold px-1.5 py-0.5 rounded bg-[#F7FAF7] border border-[#E2EAE3] text-[#1E3328]">
+                            {precisionLabel}
+                          </span>
+                          {!isBuyerRole && (
+                            <span className="text-[#64756A] tabular-nums">
+                              {item.location.coordinates.lat.toFixed(4)},{' '}
+                              {item.location.coordinates.lng.toFixed(4)}
+                            </span>
+                          )}
+                        </div>
                         {item.sharedCoordCount > 1 && (
-                          <p className="text-[10px] text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded mt-1">
-                            Pin slightly offset ({item.sharedCoordCount} records share these coordinates)
+                          <p className="text-sky-800 bg-sky-50 px-1.5 py-0.5 rounded border border-sky-200">
+                            Marker slightly offset ({item.sharedCoordCount} records in area)
                           </p>
                         )}
                       </div>
 
-                      <div className="space-y-1 mb-3 text-xs">
-                        <p>
-                          <span className="font-semibold text-agri-green-800">Remaining Avail:</span>{' '}
-                          <span className="font-bold text-agri-green-700">{availQty.toLocaleString()}</span> {unit}
-                        </p>
-                        <p className="text-gray-500">
-                          <span>Total Recorded:</span> {item.record.quantity.toLocaleString()} {unit}
-                        </p>
-                        <p>
-                          <span className="font-medium text-gray-700">Condition:</span> {item.record.condition}
-                        </p>
-                        <p className="text-gray-500 text-[11px]">
-                          <span>Updated:</span> {format(new Date(item.record.lastUpdatedDate), 'MMM d, yyyy')}
-                        </p>
-                      </div>
-
-                      <div className="space-y-1.5">
+                      <div className="space-y-1.5 pt-1">
                         <Link
                           to={
-                            user.role === Role.BUYER
+                            isBuyerRole
                               ? `/listings/record/${item.record.id}`
                               : `/biomass-records?recordId=${item.record.id}`
                           }
                         >
                           <Button size="sm" className="w-full text-xs">
-                            View Record
+                            {isBuyerRole ? 'View Listing Details' : 'Open Validation & Record Details'}
                           </Button>
                         </Link>
                         {canManageMap && item.location && (
@@ -588,31 +709,35 @@ export const MapView: React.FC = () => {
 
       {/* Coordinator GPS Coordinate Editor Modal */}
       {editingLocId && canManageMap && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1E3328]/40 backdrop-blur-[1px] p-4">
           <Card className="w-full max-w-md bg-white shadow-xl">
-            <CardHeader className="border-b border-gray-100 flex flex-row items-center justify-between pb-3">
+            <CardHeader className="border-b border-[#E2EAE3] flex flex-row items-center justify-between pb-3">
               <CardTitle className="text-base">Update Source GPS Coordinates</CardTitle>
-              <button onClick={() => setEditingLocId(null)} className="text-gray-400 hover:text-gray-600">
+              <button
+                type="button"
+                onClick={() => setEditingLocId(null)}
+                className="text-[#64756A] hover:text-[#1E3328] cursor-pointer"
+              >
                 <X size={18} />
               </button>
             </CardHeader>
             <CardContent className="p-5">
               <form onSubmit={handleSaveCoords} className="space-y-4">
-                <p className="text-xs text-gray-600">
-                  Location: <strong className="text-gray-900">{editingLocLabel}</strong>
+                <p className="text-xs text-[#64756A]">
+                  Location: <strong className="text-[#1E3328]">{editingLocLabel}</strong>
                 </p>
                 {coordError && (
-                  <div className="text-xs text-red-700 bg-red-50 p-2.5 rounded border border-red-200 flex items-center gap-1.5">
-                    <AlertCircle size={14} /> {coordError}
-                  </div>
+                  <AlertBanner variant="error">{coordError}</AlertBanner>
                 )}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-gray-700 mb-1">Latitude *</label>
+                    <label className="block text-xs font-medium text-[#1E3328] mb-1">
+                      Latitude *
+                    </label>
                     <input
                       type="number"
                       step="any"
-                      className="w-full p-2 border border-gray-200 rounded-lg text-sm"
+                      className="w-full h-10 px-3 border border-[#E2EAE3] rounded-lg text-sm tabular-nums"
                       placeholder="e.g. 8.4772"
                       value={latInput}
                       onChange={(e) => setLatInput(e.target.value)}
@@ -620,11 +745,13 @@ export const MapView: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-gray-700 mb-1">Longitude *</label>
+                    <label className="block text-xs font-medium text-[#1E3328] mb-1">
+                      Longitude *
+                    </label>
                     <input
                       type="number"
                       step="any"
-                      className="w-full p-2 border border-gray-200 rounded-lg text-sm"
+                      className="w-full h-10 px-3 border border-[#E2EAE3] rounded-lg text-sm tabular-nums"
                       placeholder="e.g. 124.6361"
                       value={lngInput}
                       onChange={(e) => setLngInput(e.target.value)}
@@ -633,7 +760,12 @@ export const MapView: React.FC = () => {
                   </div>
                 </div>
                 <div className="flex justify-end gap-2 pt-2">
-                  <Button type="button" variant="outline" size="sm" onClick={() => setEditingLocId(null)}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setEditingLocId(null)}
+                  >
                     Cancel
                   </Button>
                   <Button type="submit" size="sm" isLoading={isSavingCoords}>

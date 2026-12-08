@@ -22,7 +22,8 @@ import {
 import { db } from './mockDb';
 import { useAuth } from './AuthContext';
 import { isSupabaseConfigured } from '../lib/supabaseClient';
-import { hasPermission, Permission } from '../utils/rbac';
+import { hasPermission, Permission, canValidateRecords } from '../utils/rbac';
+import { isPubliclyVisibleRecord } from '../utils/biomassRules';
 import {
   fetchAllDataFromSupabase,
   fetchPublicDashboardDataFromSupabase,
@@ -99,7 +100,12 @@ interface DataContextType {
     recordId: string,
     decision: RecordStatus,
     validationBasis: string,
-    validationNotes: string
+    validationNotes: string,
+    metadata?: {
+      validatorOffice?: string;
+      confirmedResponsibility?: boolean;
+      supportingEvidence?: string;
+    }
   ) => Promise<ValidationRecord>;
   addAggregationGroup: (
     name: string,
@@ -140,13 +146,20 @@ const DEFAULT_PROFILES: User[] = [
     email: 'admin@agricycle.ph',
     role: Role.ADMINISTRATOR,
     isActive: true,
+    validationAuthority: false,
   },
   {
     id: 'user-coord',
     name: 'Nitronford Beatingo',
     email: 'nitronford.beatingo@g.msuiit.edu.ph',
     role: Role.COORDINATOR,
+    organizationId: 'org-1',
     isActive: true,
+    contactPhone: '+63 917 555 0101',
+    positionTitle: 'LGU Biomass Coordinator',
+    lguOffice: 'Butuan City LGU Biomass Office',
+    assignedScope: 'Caraga Region / Agusan del Norte / Butuan City',
+    validationAuthority: true,
   },
   {
     id: 'user-lgu',
@@ -154,6 +167,7 @@ const DEFAULT_PROFILES: User[] = [
     email: 'arvin.jimenez@g.msuiit.edu.ph',
     role: Role.LGU,
     isActive: true,
+    validationAuthority: false,
   },
   {
     id: 'user-buyer',
@@ -161,13 +175,23 @@ const DEFAULT_PROFILES: User[] = [
     email: 'buyer@biopower.ph',
     role: Role.BUYER,
     isActive: true,
+    contactPhone: '+63 918 555 0201',
+    organizationName: 'BioPower Caraga Corp.',
+    positionTitle: 'Feedstock Procurement Lead',
+    validationAuthority: false,
   },
   {
     id: 'user-coord-2',
     name: 'Maria Clara',
     email: 'maria.clara@butuan.gov.ph',
     role: Role.COORDINATOR,
+    organizationId: 'org-1',
     isActive: true,
+    contactPhone: '+63 917 555 0102',
+    positionTitle: 'Field Biomass Coordinator',
+    lguOffice: 'Butuan City Agriculture Office',
+    assignedScope: 'Caraga Region / Agusan del Norte / Butuan City',
+    validationAuthority: true,
   },
   {
     id: 'user-buyer-2',
@@ -175,6 +199,10 @@ const DEFAULT_PROFILES: User[] = [
     email: 'roberto@greenfuel.ph',
     role: Role.BUYER,
     isActive: true,
+    contactPhone: '+63 918 555 0202',
+    organizationName: 'GreenFuel Industrial Ventures',
+    positionTitle: 'Supply Sourcing Officer',
+    validationAuthority: false,
   },
 ];
 
@@ -198,16 +226,6 @@ const INITIAL_NOTIFICATIONS: SystemNotification[] = [
     isRead: false,
     createdAt: new Date(Date.now() - 3600000 * 5).toISOString(),
     type: 'INQUIRY_SUBMITTED',
-  },
-  {
-    id: 'notif-3',
-    recipientRole: Role.ADMINISTRATOR,
-    title: 'System Audit Check Completed',
-    message: 'Automated integrity validation passed across registered barangay biomass records.',
-    link: '/audit-logs',
-    isRead: true,
-    createdAt: new Date(Date.now() - 3600000 * 48).toISOString(),
-    type: 'SYSTEM',
   },
 ];
 
@@ -422,7 +440,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Strictly sanitized validated-only projection from current state
     const validatedRecords = records
-      .filter((r) => r.status === RecordStatus.VALIDATED)
+      .filter((r) => isPubliclyVisibleRecord(r))
       .map((r) => ({
         ...r,
         submitterId: 'Validated Public Record',
@@ -687,11 +705,53 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Validation decisions must be submitted through the formal validation workflow.');
     }
 
+    const existingRecord = records.find((r) => r.id === id);
+    const hasMaterialChange = existingRecord
+      ? (updates.quantity !== undefined && updates.quantity !== existingRecord.quantity) ||
+        (updates.originalUnit !== undefined && updates.originalUnit !== existingRecord.originalUnit) ||
+        (updates.currentUse !== undefined && updates.currentUse !== existingRecord.currentUse) ||
+        (updates.currentUseQuantity !== undefined &&
+          (updates.currentUseQuantity ?? 0) !== (existingRecord.currentUseQuantity ?? 0)) ||
+        (updates.reservedQuantity !== undefined &&
+          (updates.reservedQuantity ?? 0) !== (existingRecord.reservedQuantity ?? 0)) ||
+        (updates.condition !== undefined && updates.condition !== existingRecord.condition) ||
+        (updates.externalAvailability !== undefined &&
+          updates.externalAvailability !== existingRecord.externalAvailability) ||
+        (updates.availabilityPeriodStart !== undefined &&
+          (updates.availabilityPeriodStart || '') !== (existingRecord.availabilityPeriodStart || '')) ||
+        (updates.availabilityPeriodEnd !== undefined &&
+          (updates.availabilityPeriodEnd || '') !== (existingRecord.availabilityPeriodEnd || '')) ||
+        (updates.sourceId !== undefined && updates.sourceId !== existingRecord.sourceId) ||
+        (updates.locationId !== undefined && updates.locationId !== existingRecord.locationId) ||
+        (updates.accessLocationNotes !== undefined &&
+          updates.accessLocationNotes !== existingRecord.accessLocationNotes) ||
+        (updates.biomassForm !== undefined && updates.biomassForm !== existingRecord.biomassForm) ||
+        (updates.reportingBasis !== undefined &&
+          updates.reportingBasis !== existingRecord.reportingBasis) ||
+        (updates.referencePeriod !== undefined &&
+          updates.referencePeriod !== existingRecord.referencePeriod)
+      : false;
+
+    const triggeredRevalidation =
+      Boolean(existingRecord) &&
+      existingRecord?.status === RecordStatus.VALIDATED &&
+      hasMaterialChange &&
+      updates.status !== RecordStatus.STALE &&
+      updates.status !== RecordStatus.UNAVAILABLE &&
+      updates.status !== RecordStatus.ARCHIVED;
+
+    // Prompt 7E: Updating a record must never automatically reset its verification date.
+    const effectiveUpdates: Partial<BiomassRecord> = { ...updates };
+    delete effectiveUpdates.validationDate;
+    if (triggeredRevalidation) {
+      effectiveUpdates.status = RecordStatus.SUBMITTED;
+    }
+
     if (isSupabaseConfigured) {
-      await updateBiomassRecordInSupabase(id, updates, user, action);
+      await updateBiomassRecordInSupabase(id, effectiveUpdates, user, action);
       await refreshData();
     } else {
-      db.updateRecord(id, updates, user.id, action);
+      db.updateRecord(id, effectiveUpdates, user.id, action);
       syncLocalStateFromMock();
     }
 
@@ -700,18 +760,23 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       action,
       entityType: 'BiomassRecord',
       entityId: id,
-      details:
-        updates.status === RecordStatus.SUBMITTED
-          ? `Resubmitted record ${id} for validation`
-          : `Updated biomass record ${id}`,
+      details: triggeredRevalidation
+        ? `Material change on validated record ${id} triggered revalidation (prior verification date preserved)`
+        : effectiveUpdates.status === RecordStatus.SUBMITTED
+        ? `Resubmitted record ${id} for validation`
+        : `Updated biomass record ${id}`,
     });
 
-    if (updates.status === RecordStatus.SUBMITTED) {
+    if (effectiveUpdates.status === RecordStatus.SUBMITTED) {
       addNotification({
         recipientRole: Role.COORDINATOR,
-        title: 'Biomass Record Re-submitted',
-        message: `Record ${id} was updated and resubmitted for Coordinator validation.`,
-        link: '/biomass-records?tab=validation',
+        title: triggeredRevalidation
+          ? `Revalidation Required: Record ${id}`
+          : 'Biomass Record Re-submitted',
+        message: triggeredRevalidation
+          ? `Material changes were made to validated record ${id}. It has been queued for Coordinator revalidation.`
+          : `Record ${id} was updated and resubmitted for Coordinator validation.`,
+        link: `/biomass-records?tab=validation&recordId=${id}`,
         type: 'RECORD_SUBMITTED',
       });
     }
@@ -721,11 +786,18 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     recordId: string,
     decision: RecordStatus,
     validationBasis: string,
-    validationNotes: string
+    validationNotes: string,
+    metadata?: {
+      validatorOffice?: string;
+      confirmedResponsibility?: boolean;
+      supportingEvidence?: string;
+    }
   ): Promise<ValidationRecord> => {
     if (!user) throw new Error('You must be signed in to validate a record.');
-    if (!hasPermission(user.role, Permission.VALIDATE_BIOMASS_RECORD)) {
-      throw new Error('Unauthorized: Only LGU Biomass Information Coordinators may validate biomass records.');
+    if (!canValidateRecords(user)) {
+      throw new Error(
+        'Unauthorized: Validation requires an active LGU Biomass Coordinator account with explicit validation authority.'
+      );
     }
 
     const targetRecord = records.find((r) => r.id === recordId);
@@ -733,17 +805,25 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Self-validation is prohibited: a different Coordinator must validate records you submitted.');
     }
 
+    const composedNotes =
+      metadata?.supportingEvidence && !validationNotes.includes(metadata.supportingEvidence)
+        ? `${validationNotes}${validationNotes ? '\n' : ''}[Supporting Evidence: ${metadata.supportingEvidence}]`
+        : validationNotes;
+
     let createdVal: ValidationRecord;
     if (isSupabaseConfigured) {
-      createdVal = await submitValidationInSupabase(recordId, decision, validationBasis, validationNotes, user);
+      createdVal = await submitValidationInSupabase(recordId, decision, validationBasis, composedNotes, user);
       await refreshData();
     } else {
       const validation: ValidationRecord = {
         id: `VAL-${Date.now()}`,
         biomassRecordId: recordId,
         validatorId: user.id,
+        validatorOffice: metadata?.validatorOffice || user.lguOffice || user.organizationName,
+        confirmedResponsibility: metadata?.confirmedResponsibility ?? true,
         decision,
-        validationBasis: validationBasis || 'Not provided',
+        validationBasis: validationBasis || 'Source Declaration Review',
+        supportingEvidence: metadata?.supportingEvidence,
         validationNotes: validationNotes || 'None',
         validationDate: new Date().toISOString(),
       };
@@ -1049,64 +1129,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     newRole: Role,
     organizationId?: string
   ): Promise<User> => {
-    if (!user || !hasPermission(user.role, Permission.MANAGE_USERS)) {
-      throw new Error('Unauthorized: Only Administrators may assign or update user roles.');
-    }
-
-    let updated: User;
-    if (isSupabaseConfigured) {
-      updated = await updateUserRoleInSupabase(email, newRole, organizationId, user);
-      await refreshData();
-    } else {
-      const target = profiles.find((p) => p.email.toLowerCase() === email.toLowerCase());
-      if (!target) {
-        throw new Error(`User profile with email ${email} was not found.`);
-      }
-      updated = { ...target, role: newRole, organizationId: organizationId || undefined };
-      setProfiles((prev) => prev.map((p) => (p.id === target.id ? updated : p)));
-    }
-
-    recordUserAction({
-      userId: user.id,
-      action: SystemAction.UPDATE,
-      entityType: 'User',
-      entityId: updated.id,
-      details: `Assigned role ${newRole} to ${updated.email}`,
-    });
-
-    return updated;
+    return updateUserRoleInSupabase(email, newRole, organizationId, user || undefined);
   };
 
   const toggleUserActiveStatus = async (email: string, isActive: boolean): Promise<User> => {
-    if (!user || !hasPermission(user.role, Permission.MANAGE_USERS)) {
-      throw new Error('Unauthorized: Only Administrators may activate or deactivate user accounts.');
-    }
-    if (user.email.toLowerCase() === email.toLowerCase() && !isActive) {
-      throw new Error('Administrators cannot deactivate their own active account.');
-    }
-
-    let updated: User;
-    if (isSupabaseConfigured) {
-      updated = await setUserActiveStatusInSupabase(email, isActive, user);
-      await refreshData();
-    } else {
-      const target = profiles.find((p) => p.email.toLowerCase() === email.toLowerCase());
-      if (!target) {
-        throw new Error(`User profile with email ${email} was not found.`);
-      }
-      updated = { ...target, isActive };
-      setProfiles((prev) => prev.map((p) => (p.id === target.id ? updated : p)));
-    }
-
-    recordUserAction({
-      userId: user.id,
-      action: SystemAction.UPDATE_STATUS,
-      entityType: 'User',
-      entityId: updated.id,
-      details: `${isActive ? 'Activated' : 'Deactivated'} user account ${updated.email}`,
-    });
-
-    return updated;
+    return setUserActiveStatusInSupabase(email, isActive, user || undefined);
   };
 
   return (

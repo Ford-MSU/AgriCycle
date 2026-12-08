@@ -1,5 +1,10 @@
 import { BiomassRecord, RecordStatus, ReferenceData, Location, BiomassSource } from '../types';
 import { getLocationHierarchyKey, resolveLocationRegion } from './philippineLocations';
+import {
+  calculateRemainingReportedQuantity,
+  deriveValidationStatus,
+  evaluateRecordEligibility,
+} from './biomassRules';
 
 export interface StandardizedMetricSummary {
   totalRecordsCount: number;
@@ -48,7 +53,10 @@ export function convertToMetricTonnes(
   if (!quantity || isNaN(quantity) || quantity <= 0) return 0;
 
   const unitRef = referenceData.find(
-    (r) => r.id === unitIdOrCode || r.code === unitIdOrCode || r.label.toLowerCase().includes(unitIdOrCode.toLowerCase())
+    (r) =>
+      r.id === unitIdOrCode ||
+      r.code === unitIdOrCode ||
+      r.label.toLowerCase().includes(unitIdOrCode.toLowerCase())
   );
 
   const code = (unitRef?.code || unitIdOrCode).toUpperCase();
@@ -63,15 +71,15 @@ export function convertToMetricTonnes(
     return (quantity * 50) / 1000;
   }
   if (code.includes('TRUCK')) {
-    return quantity * 5; // standard 5 tonnes truckload estimate
+    return quantity * 5;
   }
 
-  // Fallback assuming kg if > 500, else tonnes
   return quantity >= 100 ? quantity / 1000 : quantity;
 }
 
 /**
  * Calculates standardized core metrics across any given dataset of BiomassRecords
+ * using the centralized eligibility & calculation rules from biomassRules.ts.
  */
 export function calculateCoreMetrics(
   records: BiomassRecord[],
@@ -85,27 +93,40 @@ export function calculateCoreMetrics(
   let staleCount = 0;
 
   records.forEach((record) => {
+    const evalResult = evaluateRecordEligibility(record, referenceData);
     const totalTonnes = convertToMetricTonnes(record.quantity, record.originalUnit, referenceData);
-    
-    // Remaining quantity or fallback
-    const remainingTonnes = record.remainingQuantity !== undefined
-      ? convertToMetricTonnes(record.remainingQuantity, record.originalUnit, referenceData)
-      : totalTonnes;
 
-    const usedOrReservedTonnes = Math.max(0, totalTonnes - remainingTonnes);
+    const remainingResult = calculateRemainingReportedQuantity(record, referenceData);
+    const remainingTonnes =
+      remainingResult.isEstablished && remainingResult.quantity !== null
+        ? convertToMetricTonnes(remainingResult.quantity, record.originalUnit, referenceData)
+        : 0;
+
+    const usedOrReservedQty =
+      (record.currentUseQuantity ?? 0) + (record.reservedQuantity ?? 0);
+    const usedOrReservedTonnes =
+      usedOrReservedQty > 0
+        ? convertToMetricTonnes(usedOrReservedQty, record.originalUnit, referenceData)
+        : remainingResult.isEstablished
+        ? Math.max(0, totalTonnes - remainingTonnes)
+        : 0;
 
     totalVolumeTonnes += totalTonnes;
     usedOrCommittedVolumeTonnes += usedOrReservedTonnes;
 
-    if (record.status === RecordStatus.VALIDATED) {
+    if (evalResult.validationStatus === 'Validated' && record.status === RecordStatus.VALIDATED) {
       validatedCount++;
-      availableVolumeTonnes += remainingTonnes;
+      if (evalResult.isBuyerEligible && remainingResult.isEstablished) {
+        availableVolumeTonnes += remainingTonnes;
+      }
     } else if (
-      record.status === RecordStatus.SUBMITTED ||
-      record.status === RecordStatus.UNDER_REVIEW
+      evalResult.validationStatus === 'Pending Validation' ||
+      evalResult.validationStatus === 'Under Review'
     ) {
       pendingValidationCount++;
-    } else if (record.status === RecordStatus.STALE) {
+    }
+
+    if (evalResult.recordCurrency === 'Stale' || evalResult.recordCurrency === 'Expired') {
       staleCount++;
     }
   });
@@ -122,7 +143,7 @@ export function calculateCoreMetrics(
 }
 
 /**
- * Computes category breakdown
+ * Computes category breakdown using centralized eligibility & remaining quantity rules.
  */
 export function calculateCategoryBreakdown(
   records: BiomassRecord[],
@@ -134,9 +155,17 @@ export function calculateCategoryBreakdown(
     const typeLabel =
       referenceData.find((ref) => ref.id === r.biomassTypeId)?.label || 'Uncategorized';
     const tonnes = convertToMetricTonnes(r.quantity, r.originalUnit, referenceData);
-    const availTonnes = r.remainingQuantity !== undefined
-      ? convertToMetricTonnes(r.remainingQuantity, r.originalUnit, referenceData)
-      : tonnes;
+    const evalResult = evaluateRecordEligibility(r, referenceData);
+    const availTonnes =
+      evalResult.isBuyerEligible &&
+      evalResult.remainingQuantity.isEstablished &&
+      evalResult.remainingQuantity.quantity !== null
+        ? convertToMetricTonnes(
+            evalResult.remainingQuantity.quantity,
+            r.originalUnit,
+            referenceData
+          )
+        : 0;
 
     if (!map.has(r.biomassTypeId)) {
       map.set(r.biomassTypeId, {
@@ -153,7 +182,7 @@ export function calculateCategoryBreakdown(
     item.recordCount++;
     item.totalQuantityTonnes += tonnes;
     item.totalQuantityKg += tonnes * 1000;
-    if (r.status === RecordStatus.VALIDATED) {
+    if (deriveValidationStatus(r) === 'Validated' && r.status === RecordStatus.VALIDATED) {
       item.availableQuantityTonnes += availTonnes;
     }
   });
@@ -193,9 +222,17 @@ export function calculateBarangayRankings(
       : 'Location not specified';
 
     const tonnes = convertToMetricTonnes(r.quantity, r.originalUnit, referenceData);
-    const availTonnes = r.remainingQuantity !== undefined
-      ? convertToMetricTonnes(r.remainingQuantity, r.originalUnit, referenceData)
-      : tonnes;
+    const evalResult = evaluateRecordEligibility(r, referenceData, src, loc);
+    const availTonnes =
+      evalResult.isBuyerEligible &&
+      evalResult.remainingQuantity.isEstablished &&
+      evalResult.remainingQuantity.quantity !== null
+        ? convertToMetricTonnes(
+            evalResult.remainingQuantity.quantity,
+            r.originalUnit,
+            referenceData
+          )
+        : 0;
 
     if (!map.has(locationKey)) {
       map.set(locationKey, {

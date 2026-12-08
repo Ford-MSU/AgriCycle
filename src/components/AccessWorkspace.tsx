@@ -19,11 +19,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
 import { BrandLogo } from './BrandLogo';
+import { AlertBanner } from './ui/AlertBanner';
 
 type PublicPortalRole = Role.COORDINATOR | Role.BUYER;
 
 interface AccessWorkspaceProps {
   initialPortal?: PublicPortalRole | null;
+  compactHeader?: boolean;
 }
 
 const PUBLIC_PORTALS: Array<{
@@ -37,27 +39,30 @@ const PUBLIC_PORTALS: Array<{
 }> = [
   {
     role: Role.COORDINATOR,
-    title: 'LGU Biomass Information Coordinator',
+    title: 'LGU Biomass Coordinator',
     description:
-      'Manage biomass sources and records, review and validate submissions, monitor aggregation information, and coordinate buyer inquiries.',
-    ctaLabel: 'Coordinator Login',
+      'Manage biomass sources and records, review and validate submissions when authorized, coordinate aggregation groups, and respond to Buyer inquiries.',
+    ctaLabel: 'Coordinator Sign In',
     icon: Layers,
     accentBg: 'bg-[#EAF4EC]',
     accentText: 'text-[#006B45]',
   },
   {
     role: Role.BUYER,
-    title: 'Buyer/Institutional Inquirer',
+    title: 'Buyer',
     description:
-      'Explore validated biomass listings, review available information, and submit non-binding inquiries.',
-    ctaLabel: 'Buyer Login',
+      'Browse eligible validated biomass listings, explore permitted GIS information, and submit non-binding inquiries.',
+    ctaLabel: 'Buyer Sign In',
     icon: Briefcase,
     accentBg: 'bg-[#FFF7E2]',
     accentText: 'text-[#9C6E00]',
   },
 ];
 
-export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal = null }) => {
+export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({
+  initialPortal = null,
+  compactHeader = false,
+}) => {
   const [selectedPortal, setSelectedPortal] = useState<PublicPortalRole | null>(initialPortal);
   const [isRegisterMode, setIsRegisterMode] = useState(false);
   const [name, setName] = useState('');
@@ -67,7 +72,7 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
 
-  const { login, register, isLoading, isSupabaseAuth } = useAuth();
+  const { login, register, isLoading, isSupabaseAuth, authNotice, clearAuthNotice } = useAuth();
   const navigate = useNavigate();
 
   const openPortal = (role: PublicPortalRole) => {
@@ -75,6 +80,7 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
     setIsRegisterMode(false);
     setError('');
     setInfoMessage('');
+    clearAuthNotice();
     setShowPassword(false);
 
     if (!isSupabaseAuth) {
@@ -138,11 +144,11 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
           );
           setIsRegisterMode(false);
         } else {
-          navigate('/');
+          navigate('/', { replace: true });
         }
       } else {
         await login(email, password, selectedPortal);
-        navigate('/');
+        navigate('/', { replace: true });
       }
     } catch (err: any) {
       const rawMsg = err?.message || '';
@@ -165,25 +171,31 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
     <section
       id="access-workspace"
       aria-labelledby="access-workspace-heading"
-      className="pt-8 pb-4 scroll-mt-20"
+      className={compactHeader ? '' : 'pt-8 pb-4 scroll-mt-20'}
     >
-      <div className="bg-white border border-[#E2EAE3] rounded-2xl p-6 sm:p-10 shadow-xs">
+      <div className="bg-white border border-[#E2EAE3] rounded-2xl p-6 sm:p-8 lg:p-10 shadow-xs space-y-6">
         <div className="max-w-2xl">
           <p className="text-xs font-semibold uppercase tracking-wider text-[#006B45]">
             Workspace Portals
           </p>
           <h2
             id="access-workspace-heading"
-            className="text-2xl sm:text-3xl font-bold text-[#1E3328] tracking-tight mt-1"
+            className="text-2xl sm:text-[26px] font-bold text-[#1E3328] tracking-tight mt-1"
           >
-            Access Your Workspace
+            Sign In to AgriCycle
           </h2>
           <p className="text-sm text-[#64756A] mt-2 leading-relaxed">
-            Authorized coordinators and prospective institutional buyers can sign in below to manage validated biomass records or submit non-binding market inquiries.
+            Select your portal below to sign in. Your assigned role and dashboard permissions are enforced strictly by your authenticated database profile. Public visitors do not need to sign in to explore approved public biomass data.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mt-8">
+        {authNotice && (
+          <AlertBanner variant="warning" title="Account Portal Notice">
+            {authNotice}
+          </AlertBanner>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {PUBLIC_PORTALS.map((portal) => {
             const Icon = portal.icon;
             const isSelected = selectedPortal === portal.role;
@@ -231,7 +243,7 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
 
         {/* Focused Sign-In Interface for Selected Portal */}
         {selectedPortal && (
-          <div className="mt-8 pt-8 border-t border-[#E2EAE3]">
+          <div className="pt-6 border-t border-[#E2EAE3]">
             <div className="max-w-md mx-auto bg-[#F7FAF7] border border-[#E2EAE3] rounded-xl p-6">
               <div className="flex items-start justify-between gap-3 mb-5">
                 <div className="flex items-center gap-3">
@@ -243,7 +255,7 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
                     <h3 className="text-lg font-bold text-[#1E3328]">
                       {isRegisterMode
                         ? 'Create Buyer Account'
-                        : `Sign In as ${getRoleShortName(selectedPortal)}`}
+                        : `${getRoleShortName(selectedPortal)} Sign In`}
                     </h3>
                   </div>
                 </div>
@@ -264,15 +276,11 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
 
               <form onSubmit={handleSubmit} className="space-y-4">
                 {error && (
-                  <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-lg text-sm">
-                    {error}
-                  </div>
+                  <AlertBanner variant="error">{error}</AlertBanner>
                 )}
 
                 {infoMessage && (
-                  <div className="bg-[#EAF4EC] border border-[#C3DFC8] text-[#006B45] px-3.5 py-2.5 rounded-lg text-sm">
-                    {infoMessage}
-                  </div>
+                  <AlertBanner variant="success">{infoMessage}</AlertBanner>
                 )}
 
                 {isRegisterMode && selectedPortal === Role.BUYER && (
@@ -319,7 +327,7 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
 
                 <Button type="submit" className="w-full" size="lg" isLoading={isLoading}>
                   {isRegisterMode
-                    ? `Register as ${getRoleShortName(Role.BUYER)}`
+                    ? 'Register Buyer Account'
                     : `Sign In as ${getRoleShortName(selectedPortal)}`}
                 </Button>
 
@@ -327,7 +335,7 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
                   <div className="bg-white border border-[#E2EAE3] rounded-lg p-3 flex items-start gap-2.5 text-xs text-[#64756A]">
                     <Info size={15} className="shrink-0 mt-0.5 text-[#006B45]" />
                     <p>
-                      Coordinator and LGU planning accounts are managed by the system Administrator. Role permissions are enforced securely by your database profile.
+                      LGU Biomass Coordinator accounts are provisioned through authorized LGU database administration. Assigned roles and validation authority are enforced securely by your backend profile.
                     </p>
                   </div>
                 ) : (
@@ -340,7 +348,7 @@ export const AccessWorkspace: React.FC<AccessWorkspaceProps> = ({ initialPortal 
                       >
                         {isRegisterMode
                           ? 'Already have a Buyer account? Sign in'
-                          : "Don't have an account? Register as Buyer/Institutional Inquirer"}
+                          : "Don't have an account? Register as Buyer"}
                       </button>
                     </div>
                     <div>

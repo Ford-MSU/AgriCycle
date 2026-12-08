@@ -1,9 +1,41 @@
 export enum Role {
-  ADMINISTRATOR = 'ADMINISTRATOR', // Administrator
-  COORDINATOR = 'COORDINATOR', // LGU Biomass Information Coordinator
-  LGU = 'LGU', // LGU/Institutional Planning User
-  BUYER = 'BUYER', // Buyer/Institutional Inquirer
+  /** @deprecated Retired role preserved only for historical record/audit compatibility */
+  ADMINISTRATOR = 'ADMINISTRATOR',
+  /** Active Role 1: LGU Biomass Coordinator */
+  COORDINATOR = 'COORDINATOR',
+  /** @deprecated Retired role preserved only for historical record/audit compatibility */
+  LGU = 'LGU',
+  /** Active Role 2: Buyer */
+  BUYER = 'BUYER',
 }
+
+export type ActiveRole = Role.COORDINATOR | Role.BUYER;
+
+/**
+ * Separated Status Concepts (Prompt 0 Section D):
+ * 1. ValidationStatus - verification workflow state
+ * 2. AvailabilityStatus - source-reported material availability
+ * 3. RecordCurrency - freshness / period validity of the record
+ */
+export type ValidationStatus =
+  | 'Draft'
+  | 'Pending Validation'
+  | 'Under Review'
+  | 'Validated'
+  | 'Returned for Correction'
+  | 'Rejected';
+
+export type AvailabilityStatus =
+  | 'Available'
+  | 'Partly Available'
+  | 'Unavailable'
+  | 'Not Established';
+
+export type RecordCurrency =
+  | 'Current'
+  | 'Requires Update'
+  | 'Stale'
+  | 'Expired';
 
 export enum AggregationStatus {
   DRAFT = 'DRAFT',
@@ -70,6 +102,14 @@ export interface User {
   role: Role;
   organizationId?: string;
   isActive?: boolean;
+  avatarUrl?: string;
+  contactPhone?: string;
+  organizationName?: string;
+  positionTitle?: string;
+  lguOffice?: string;
+  assignedScope?: string;
+  validationAuthority?: boolean;
+  lastLoginAt?: string;
 }
 
 export type CoordinatePrecision = 'EXACT_SITE' | 'BARANGAY_CENTROID';
@@ -176,10 +216,14 @@ export interface Inquiry {
 export interface BiomassRecord {
   id: string;
   biomassTypeId: string;
+  biomassForm?: string;
   quantity: number;
   originalUnit: string;
+  reportingBasis?: string;
+  referencePeriod?: string;
   sourceId: string;
   locationId: string;
+  contributorName?: string;
   
   // Status and tracing
   status: RecordStatus;
@@ -189,14 +233,17 @@ export interface BiomassRecord {
   // Practical details
   availabilityPeriodStart?: string; // ISO date (optional)
   availabilityPeriodEnd?: string; // ISO date (optional)
+  availabilityNotes?: string;
   currentUse: string;
   currentUseQuantity?: number;
   reservedQuantity?: number;
   remainingQuantity?: number;
+  sourceReportedRemainingQuantity?: number;
   condition: string;
   conditionNote?: string;
   storage: string;
   accessLocationNotes: string;
+  supportingEvidence?: string;
   
   // Feedback from validation
   rejectionReason?: string;
@@ -213,8 +260,11 @@ export interface ValidationRecord {
   id: string;
   biomassRecordId: string;
   validatorId: string;
+  validatorOffice?: string;
+  confirmedResponsibility?: boolean;
   decision: RecordStatus; // VALIDATED, RETURNED, REJECTED, UNAVAILABLE
   validationBasis: string;
+  supportingEvidence?: string;
   validationNotes: string;
   validationDate: string; // ISO date
 }

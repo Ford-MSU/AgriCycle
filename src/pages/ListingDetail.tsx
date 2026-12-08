@@ -1,15 +1,23 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/Card';
-import { Button } from '../components/ui/Button';
-import { StatusBadge } from '../components/ui/StatusBadge';
+import { format } from 'date-fns';
+import { ArrowLeft, Info, Lock, MapPin, Send } from 'lucide-react';
 import { BiomassRecord, AggregationGroup, RecordStatus } from '../types';
 import { useAuth } from '../store/AuthContext';
 import { useData } from '../store/DataContext';
 import { hasPermission, Permission } from '../utils/rbac';
 import { formatLocationHierarchy } from '../utils/philippineLocations';
-import { ArrowLeft, MapPin, Send, AlertTriangle, Lock } from 'lucide-react';
-import { format } from 'date-fns';
+import {
+  evaluateAggregationCompatibility,
+  evaluateRecordEligibility,
+  NOT_ESTABLISHED_QTY_EXPLANATION,
+} from '../utils/biomassRules';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/Card';
+import { Button } from '../components/ui/Button';
+import { StatusBadge } from '../components/ui/StatusBadge';
+import { AlertBanner } from '../components/ui/AlertBanner';
+import { EmptyState } from '../components/ui/EmptyState';
 
 const formatSafeDate = (iso?: string, fallback = 'Flexible') => {
   if (!iso) return fallback;
@@ -40,44 +48,95 @@ export const ListingDetail: React.FC = () => {
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const record: BiomassRecord | undefined = type === 'record' && id ? getRecord(id) : undefined;
+  const group: AggregationGroup | undefined = type === 'group' && id ? getAggregationGroup(id) : undefined;
+
+  const activeAggregationMembership = useMemo(() => {
+    if (type !== 'record' || !record) return undefined;
+    return aggregationMembers.find((m) => m.biomassRecordId === record.id && m.isActive);
+  }, [type, record, aggregationMembers]);
+
+  const parentAggregationGroup = useMemo(() => {
+    if (!activeAggregationMembership) return undefined;
+    const grp = getAggregationGroup(activeAggregationMembership.groupId);
+    return grp && grp.status === 'ACTIVE' ? grp : undefined;
+  }, [activeAggregationMembership, getAggregationGroup]);
+
+  const recordSource = record ? getSource(record.sourceId) : undefined;
+  const recordLocation = recordSource
+    ? getLocation(recordSource.locationId)
+    : record
+    ? getLocation(record.locationId)
+    : undefined;
+
+  const recordEvaluation = useMemo(() => {
+    if (!record) return null;
+    return evaluateRecordEligibility(record, referenceData, recordSource, recordLocation);
+  }, [record, referenceData, recordSource, recordLocation]);
+
+  const groupMemberRecords = useMemo(() => {
+    if (!group) return [];
+    return getAggregationMembers(group.id)
+      .filter((m) => m.isActive)
+      .map((m) => getRecord(m.biomassRecordId))
+      .filter((r): r is BiomassRecord => Boolean(r));
+  }, [group, getAggregationMembers, getRecord]);
+
+  const groupCompatibility = useMemo(() => {
+    if (!group) return null;
+    return evaluateAggregationCompatibility(groupMemberRecords, referenceData);
+  }, [group, groupMemberRecords, referenceData]);
+
   if (!user || !id || !type) return null;
 
   const canSubmitInquiry = hasPermission(user.role, Permission.SUBMIT_INQUIRY);
-  const record: BiomassRecord | undefined = type === 'record' ? getRecord(id) : undefined;
-  const group: AggregationGroup | undefined = type === 'group' ? getAggregationGroup(id) : undefined;
-
-  const activeAggregationMembership =
-    type === 'record' && record
-      ? aggregationMembers.find((m) => m.biomassRecordId === record.id && m.isActive)
-      : undefined;
-  const parentAggregationGroup = activeAggregationMembership
-    ? getAggregationGroup(activeAggregationMembership.groupId)
-    : undefined;
 
   if (!record && !group) {
-    return <div className="text-center py-10">Listing no longer available.</div>;
+    return (
+      <div className="max-w-4xl mx-auto py-10">
+        <EmptyState
+          title="Listing Not Found"
+          description="This biomass listing is no longer available or has been archived."
+          action={
+            <Button variant="outline" onClick={() => navigate('/listings')}>
+              Back to Biomass Listings
+            </Button>
+          }
+        />
+      </div>
+    );
   }
 
-  const isStale =
-    (type === 'record' && record?.status === RecordStatus.STALE) ||
-    (type === 'group' && group?.status === 'STALE');
+  const isEligibleForInquiry =
+    type === 'record'
+      ? Boolean(recordEvaluation?.isBuyerEligible && !parentAggregationGroup)
+      : Boolean(groupCompatibility?.isCompatible && group?.status === 'ACTIVE');
 
-  const handleSubmitInquiry = async () => {
+  const handleSubmitInquiry = async (e: React.FormEvent) => {
+    e.preventDefault();
     setFormError('');
+
     if (!canSubmitInquiry) {
-      setFormError('Unauthorized: Only Buyer/Institutional Inquirer accounts may submit market inquiries.');
+      setFormError('Unauthorized: Only Buyer accounts may submit biomass inquiries.');
       return;
     }
 
     if (type === 'record' && parentAggregationGroup) {
       setFormError(
-        'This biomass record is consolidated into an aggregation group and cannot receive independent buyer inquiries.'
+        'This biomass record is consolidated into an active aggregation group and cannot receive independent buyer inquiries.'
       );
       return;
     }
 
-    if (!inquiryQty || isNaN(Number(inquiryQty)) || Number(inquiryQty) <= 0) {
-      setFormError('Please enter a valid requested quantity.');
+    if (!isEligibleForInquiry) {
+      setFormError(
+        'Inquiries are disabled because this listing does not currently meet eligibility or quantity compatibility criteria.'
+      );
+      return;
+    }
+
+    if (!inquiryQty || Number.isNaN(Number(inquiryQty)) || Number(inquiryQty) <= 0) {
+      setFormError('Please enter a valid positive requested quantity.');
       return;
     }
 
@@ -85,12 +144,8 @@ export const ListingDetail: React.FC = () => {
     let requestedUnitId = 'ref-unit-1';
     if (type === 'record' && record) {
       requestedUnitId = record.originalUnit;
-    } else if (type === 'group' && group) {
-      const members = getAggregationMembers(group.id);
-      const firstMemberRecord = members.length > 0 ? getRecord(members[0].biomassRecordId) : undefined;
-      if (firstMemberRecord) {
-        requestedUnitId = firstMemberRecord.originalUnit;
-      }
+    } else if (type === 'group' && groupMemberRecords.length > 0) {
+      requestedUnitId = groupMemberRecords[0].originalUnit;
     }
 
     setIsSubmitting(true);
@@ -113,289 +168,420 @@ export const ListingDetail: React.FC = () => {
     }
   };
 
-  const renderBiomassInfo = () => {
-    if (type === 'record' && record) {
-      const typeLabel = referenceData.find((r) => r.id === record.biomassTypeId)?.label;
-      const unit = referenceData.find((r) => r.id === record.originalUnit)?.label;
-      const source = getSource(record.sourceId);
-      const location = source ? getLocation(source.locationId) : getLocation(record.locationId);
-      const availQty = record.remainingQuantity !== undefined ? record.remainingQuantity : record.quantity;
+  const renderRecordDetails = () => {
+    if (!record || !recordEvaluation) return null;
+    const typeLabel = referenceData.find((r) => r.id === record.biomassTypeId)?.label || 'Biomass';
+    const unitLabel = referenceData.find((r) => r.id === record.originalUnit)?.label || '';
+    const rem = recordEvaluation.remainingQuantity;
 
-      return (
-        <Card className="mb-6">
-          <CardHeader>
-            <CardTitle>Biomass Information</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-2 gap-4 text-sm">
-              <div>
-                <p className="text-gray-500">Biomass Type</p>
-                <p className="font-semibold">{typeLabel}</p>
-              </div>
-              <div>
-                <p className="text-gray-500">Available Quantity</p>
-                <p className="font-semibold text-agri-green-700">
-                  {availQty.toLocaleString()} {unit}
-                </p>
-              </div>
-              <div>
-                <p className="text-gray-500">Condition & Source Site Storage</p>
-                <p className="font-medium">
-                  {record.condition} ({record.storage})
-                </p>
-              </div>
-              <div>
-                <p className="text-gray-500">Current Use</p>
-                <p className="font-medium">{record.currentUse}</p>
-              </div>
-              <div>
-                <p className="text-gray-500">Availability Period</p>
-                <p className="font-medium">
-                  {record.availabilityPeriodStart && record.availabilityPeriodEnd
-                    ? `${formatSafeDate(record.availabilityPeriodStart)} – ${formatSafeDate(record.availabilityPeriodEnd)}`
-                    : record.availabilityPeriodStart
-                    ? `From ${formatSafeDate(record.availabilityPeriodStart)} (Flexible)`
-                    : record.availabilityPeriodEnd
-                    ? `Until ${formatSafeDate(record.availabilityPeriodEnd)}`
-                    : 'Immediate & Flexible'}
-                </p>
-              </div>
-              <div>
-                <p className="text-gray-500">Validation Status</p>
-                <div className="mt-1">
-                  <StatusBadge status={record.status} />
+    return (
+      <div className="space-y-6">
+        {/* Source-Reported Information vs System-Calculated Information */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Card>
+            <CardHeader className="border-b border-[#E2EAE3] pb-4">
+              <CardTitle className="text-base">Source-Reported Information</CardTitle>
+              <CardDescription>
+                Operational attributes reported at the biomass source and checked during verification.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-4 space-y-4 text-sm">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <p className="text-xs text-[#64756A]">Biomass Type</p>
+                  <p className="font-semibold text-[#1E3328] mt-0.5">{typeLabel}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A]">Source Label</p>
+                  <p className="font-semibold text-[#1E3328] mt-0.5">
+                    {recordSource?.name || 'Validated Biomass Source'}
+                  </p>
+                  <p className="text-xs text-[#64756A]">{recordSource?.type || 'Agricultural Source'}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A]">Total Reported Quantity</p>
+                  <p className="font-semibold text-[#1E3328] mt-0.5 tabular-nums">
+                    {record.quantity.toLocaleString()} {unitLabel}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A]">Current Internal Use</p>
+                  <p className="font-medium text-[#1E3328] mt-0.5">
+                    {record.currentUse}
+                    {record.currentUseQuantity !== undefined && record.currentUseQuantity > 0
+                      ? ` (${record.currentUseQuantity.toLocaleString()} ${unitLabel})`
+                      : ''}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A]">Reserved / Committed Quantity</p>
+                  <p className="font-medium text-[#1E3328] mt-0.5 tabular-nums">
+                    {record.reservedQuantity !== undefined
+                      ? `${record.reservedQuantity.toLocaleString()} ${unitLabel}`
+                      : 'None reported'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A]">Condition &amp; Storage</p>
+                  <p className="font-medium text-[#1E3328] mt-0.5">
+                    {record.condition} &middot; {record.storage}
+                  </p>
+                  {record.conditionNote && (
+                    <p className="text-xs text-[#64756A] mt-0.5">{record.conditionNote}</p>
+                  )}
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A]">Reported Availability Period</p>
+                  <p className="font-medium text-[#1E3328] mt-0.5 tabular-nums">
+                    {record.availabilityPeriodStart && record.availabilityPeriodEnd
+                      ? `${formatSafeDate(record.availabilityPeriodStart)} – ${formatSafeDate(
+                          record.availabilityPeriodEnd
+                        )}`
+                      : record.availabilityPeriodStart
+                      ? `From ${formatSafeDate(record.availabilityPeriodStart)}`
+                      : record.availabilityPeriodEnd
+                      ? `Until ${formatSafeDate(record.availabilityPeriodEnd)}`
+                      : 'Not Specified'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A]">Generalized Location</p>
+                  <p className="font-medium text-[#1E3328] mt-0.5 flex items-start gap-1.5">
+                    <MapPin size={14} className="text-[#006B45] shrink-0 mt-0.5" />
+                    <span>{formatLocationHierarchy(recordLocation)}</span>
+                  </p>
                 </div>
               </div>
-            </div>
+            </CardContent>
+          </Card>
 
-            <div className="pt-4 border-t border-gray-100 mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <h4 className="text-sm font-semibold mb-1 text-gray-900">Biomass Source Location</h4>
-                <p className="text-sm font-medium text-gray-800">
-                  {source?.name} ({source?.type})
+          <Card className="border-[#C3DFC8]">
+            <CardHeader className="border-b border-[#E2EAE3] pb-4">
+              <CardTitle className="text-base">System-Calculated &amp; Verification Status</CardTitle>
+              <CardDescription>
+                Derived from centralized eligibility, unit compatibility, and currency rules.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-4 space-y-4 text-sm">
+              <div className="p-4 rounded-xl bg-[#EAF4EC]/60 border border-[#C3DFC8]">
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#64756A]">
+                  Remaining Reported Quantity
                 </p>
-                <p className="text-xs text-gray-600 flex items-center gap-1 mt-1">
-                  <MapPin size={13} className="text-agri-green-600 shrink-0" /> {formatLocationHierarchy(location)}
-                </p>
-                {record.accessLocationNotes && (
-                  <p className="text-xs text-gray-500 mt-1 italic">Access: {record.accessLocationNotes}</p>
+                {rem.isEstablished && rem.quantity !== null ? (
+                  <p className="text-2xl font-bold text-[#146B4A] mt-1 tabular-nums">
+                    {rem.quantity.toLocaleString()}{' '}
+                    <span className="text-sm font-semibold text-[#64756A]">{rem.unitLabel}</span>
+                  </p>
+                ) : (
+                  <div className="mt-1 space-y-1">
+                    <p className="text-lg font-bold text-[#1E3328]">Not Established</p>
+                    <p className="text-xs text-[#64756A]">{NOT_ESTABLISHED_QTY_EXPLANATION}</p>
+                  </div>
                 )}
-              </div>
-              <div>
-                <h4 className="text-sm font-semibold mb-1 text-gray-900">Information Coordination</h4>
-                <p className="text-sm font-medium text-gray-800">LGU Biomass Information Coordinator</p>
-                <p className="text-xs text-gray-500 mt-1">
-                  Inquiries are reviewed and coordinated at the information level prior to external buyer-source engagement.
+                <p className="text-xs text-[#64756A] mt-2">
+                  Quantities reflect validated reported information only and do not imply guaranteed physical stock.
                 </p>
               </div>
-            </div>
-          </CardContent>
-        </Card>
-      );
-    }
 
-    if (type === 'group' && group) {
-      const typeLabel = referenceData.find((r) => r.id === group.biomassTypeId)?.label;
-      const members = getAggregationMembers(group.id);
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <p className="text-xs text-[#64756A] mb-1">Validation Status</p>
+                  <StatusBadge status={recordEvaluation.validationStatus} />
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A] mb-1">Availability Status</p>
+                  <StatusBadge status={recordEvaluation.availabilityStatus} />
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A] mb-1">Record Currency</p>
+                  <StatusBadge status={recordEvaluation.recordCurrency} />
+                </div>
+                <div>
+                  <p className="text-xs text-[#64756A] mb-1">Last Verified</p>
+                  <p className="font-medium text-[#1E3328] tabular-nums">
+                    {formatSafeDate(record.validationDate || record.lastUpdatedDate, 'Not Recorded')}
+                  </p>
+                </div>
+              </div>
 
-      let total = 0;
-      let unit = '';
-      let isMixed = false;
+              <div className="pt-3 border-t border-[#E2EAE3] text-xs text-[#64756A]">
+                <p className="font-semibold text-[#1E3328] mb-0.5">Information Coordination Desk</p>
+                <p>
+                  Inquiries are reviewed by the LGU Biomass Coordinator before source contact coordination. Private site access notes and source phone numbers are not exposed publicly.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    );
+  };
 
-      members.forEach((m) => {
-        const r = getRecord(m.biomassRecordId);
-        if (r && r.status === RecordStatus.VALIDATED) {
-          const rUnit = referenceData.find((ref) => ref.id === r.originalUnit)?.label || '';
-          if (!unit) unit = rUnit;
-          else if (unit !== rUnit) isMixed = true;
-          total += r.remainingQuantity !== undefined ? r.remainingQuantity : r.quantity;
-        }
-      });
+  const renderGroupDetails = () => {
+    if (!group || !groupCompatibility) return null;
+    const typeLabel = referenceData.find((r) => r.id === group.biomassTypeId)?.label || 'Biomass';
 
-      return (
-        <Card className="mb-6">
-          <CardHeader>
-            <CardTitle>Aggregation Group Information</CardTitle>
+    const locationsSet = new Set<string>();
+    const conditionsSet = new Set<string>();
+    let latestVerified: string | undefined;
+
+    groupMemberRecords.forEach((rec) => {
+      const src = getSource(rec.sourceId);
+      const loc = src ? getLocation(src.locationId) : getLocation(rec.locationId);
+      if (loc) {
+        locationsSet.add([loc.barangay, loc.city, loc.province].filter(Boolean).join(', '));
+      }
+      if (rec.condition) conditionsSet.add(rec.condition);
+      const ver = rec.validationDate || rec.lastUpdatedDate;
+      if (ver && (!latestVerified || ver > latestVerified)) latestVerified = ver;
+    });
+
+    return (
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card>
+          <CardHeader className="border-b border-[#E2EAE3] pb-4">
+            <CardTitle className="text-base">Aggregated Availability Summary</CardTitle>
             <CardDescription>
-              Aggregation indicates that compatible validated biomass records have been grouped at the information level. It does not confirm physical collection, warehousing, or guaranteed delivery.
+              Information-level consolidation of compatible validated biomass sources. It does not confirm physical collection or warehousing.
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-2 gap-4 text-sm">
+          <CardContent className="pt-4 space-y-4 text-sm">
+            <div className="grid grid-cols-2 gap-4">
               <div>
-                <p className="text-gray-500">Biomass Type</p>
-                <p className="font-semibold">{typeLabel}</p>
+                <p className="text-xs text-[#64756A]">Biomass Type</p>
+                <p className="font-semibold text-[#1E3328] mt-0.5">{typeLabel}</p>
               </div>
               <div>
-                <p className="text-gray-500">Reported Group Quantity</p>
-                <p className="font-semibold text-agri-green-700">
-                  {isMixed ? 'Mixed Units' : `${total.toLocaleString()} ${unit}`}
+                <p className="text-xs text-[#64756A]">Consolidation Label</p>
+                <p className="font-semibold text-[#1E3328] mt-0.5">{group.name}</p>
+              </div>
+              <div>
+                <p className="text-xs text-[#64756A]">Member Sources</p>
+                <p className="font-medium text-[#1E3328] mt-0.5 tabular-nums">
+                  {groupMemberRecords.length} Validated Sources
                 </p>
               </div>
               <div>
-                <p className="text-gray-500">Member Count</p>
-                <p className="font-medium">{members.length} Validated Sources</p>
+                <p className="text-xs text-[#64756A]">Conditions Reported</p>
+                <p className="font-medium text-[#1E3328] mt-0.5">
+                  {conditionsSet.size > 0 ? Array.from(conditionsSet).join(', ') : 'Not specified'}
+                </p>
               </div>
-              <div>
-                <p className="text-gray-500">Coordination Scope</p>
-                <p className="font-medium">LGU Biomass Information Consolidation</p>
-              </div>
-              <div>
-                <p className="text-gray-500">Group Status</p>
-                <p className="font-medium mt-1">
-                  <span className="text-xs font-semibold px-2 py-1 bg-agri-green-100 text-agri-green-800 rounded">
-                    {group.status}
-                  </span>
+              <div className="col-span-2">
+                <p className="text-xs text-[#64756A]">Generalized Coverage Areas</p>
+                <p className="font-medium text-[#1E3328] mt-0.5">
+                  {locationsSet.size > 0
+                    ? Array.from(locationsSet).join(' · ')
+                    : 'Multiple Validated Locations'}
                 </p>
               </div>
             </div>
           </CardContent>
         </Card>
-      );
-    }
-    return null;
+
+        <Card className="border-[#C3DFC8]">
+          <CardHeader className="border-b border-[#E2EAE3] pb-4">
+            <CardTitle className="text-base">Calculated Group Availability</CardTitle>
+            <CardDescription>
+              Total remaining quantity is calculated only when all active members share compatible units and current eligibility.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-4 space-y-4 text-sm">
+            <div className="p-4 rounded-xl bg-[#EAF4EC]/60 border border-[#C3DFC8]">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#64756A]">
+                Consolidated Remaining Quantity
+              </p>
+              {groupCompatibility.isCompatible &&
+              groupCompatibility.totalRemainingQuantity !== null ? (
+                <p className="text-2xl font-bold text-[#146B4A] mt-1 tabular-nums">
+                  {groupCompatibility.totalRemainingQuantity.toLocaleString()}{' '}
+                  <span className="text-sm font-semibold text-[#64756A]">
+                    {groupCompatibility.canonicalUnitLabel}
+                  </span>
+                </p>
+              ) : (
+                <div className="mt-1 space-y-1">
+                  <p className="text-lg font-bold text-[#1E3328]">Not Established</p>
+                  <p className="text-xs text-[#64756A]">{NOT_ESTABLISHED_QTY_EXPLANATION}</p>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <p className="text-xs text-[#64756A] mb-1">Group Status</p>
+                <StatusBadge status={group.status} />
+              </div>
+              <div>
+                <p className="text-xs text-[#64756A] mb-1">Last Verified</p>
+                <p className="font-medium text-[#1E3328] tabular-nums">
+                  {formatSafeDate(latestVerified || group.updatedAt, 'Not Recorded')}
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
   };
 
   return (
-    <div className="max-w-4xl mx-auto pb-10 space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <button
-            onClick={() => navigate(-1)}
-            className="p-2 -ml-2 text-gray-400 hover:text-gray-900 hover:bg-gray-100 rounded-full transition-colors"
-          >
-            <ArrowLeft size={20} />
-          </button>
-          <h2 className="text-2xl font-bold text-gray-900 tracking-tight">Listing Details</h2>
-        </div>
+    <div className="max-w-5xl mx-auto pb-10 space-y-6">
+      <div className="flex items-center gap-3">
+        <Button variant="outline" size="sm" onClick={() => navigate(-1)} icon={<ArrowLeft size={15} />}>
+          Back
+        </Button>
       </div>
 
-      {isStale && (
-        <div className="bg-purple-50 border border-purple-200 rounded-lg p-4 flex gap-3 text-purple-800 text-sm">
-          <AlertTriangle className="shrink-0 mt-0.5 text-purple-600" size={18} />
-          <p>
-            <strong>STALE —</strong> Availability should be revalidated before relying on this information. The
-            underlying record has not been updated recently.
-          </p>
-        </div>
+      <PageHeader
+        title={type === 'group' ? 'Aggregated Listing Details' : 'Biomass Listing Details'}
+        subtitle="Review source-reported information and calculated availability prior to submitting a non-binding inquiry."
+      />
+
+      {(recordEvaluation?.recordCurrency === 'Stale' ||
+        recordEvaluation?.recordCurrency === 'Expired' ||
+        group?.status === 'STALE') && (
+        <AlertBanner variant="warning" title="Record Requires Revalidation">
+          Availability should be revalidated before relying on this information. The underlying record is marked stale or past its availability window.
+        </AlertBanner>
       )}
 
       {parentAggregationGroup && (
-        <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-900 text-sm shadow-sm">
-          <div className="flex items-start gap-3">
-            <Lock className="shrink-0 mt-0.5 text-amber-600" size={18} />
-            <div>
-              <p className="font-semibold text-amber-900">
-                Consolidated into Aggregation Group: {parentAggregationGroup.name}
-              </p>
-              <p className="text-amber-700 text-xs mt-0.5">
-                This biomass record has been consolidated into an active aggregation group and is no longer available as an independent listing. Individual buyer inquiries on this record are closed.
-              </p>
-            </div>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => navigate(`/listings/group/${parentAggregationGroup.id}`)}
-            className="border-amber-400 text-amber-900 hover:bg-amber-100 shrink-0 font-medium"
-          >
-            View Group Listing
-          </Button>
-        </div>
+        <AlertBanner
+          variant="warning"
+          title={`Consolidated into Aggregation Group: ${parentAggregationGroup.name}`}
+          action={
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => navigate(`/listings/group/${parentAggregationGroup.id}`)}
+            >
+              View Group Listing
+            </Button>
+          }
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <Lock size={13} className="shrink-0" />
+            This biomass record is included in an active aggregation group and cannot receive independent buyer inquiries.
+          </span>
+        </AlertBanner>
       )}
 
-      {renderBiomassInfo()}
+      {type === 'record' ? renderRecordDetails() : renderGroupDetails()}
 
-      {!canSubmitInquiry ? null : parentAggregationGroup ? (
-        <div className="p-4 bg-gray-50 border border-gray-200 rounded-lg text-center text-sm text-gray-600">
-          Independent inquiries are disabled because this biomass record is part of{' '}
-          <button
-            onClick={() => navigate(`/listings/group/${parentAggregationGroup.id}`)}
-            className="text-agri-green-700 font-semibold underline hover:text-agri-green-800"
-          >
-            {parentAggregationGroup.name}
-          </button>
-          . Please submit your inquiry through the group listing.
-        </div>
-      ) : !showInquiryForm ? (
-        <div className="flex justify-end">
-          <Button onClick={() => setShowInquiryForm(true)} icon={<Send size={16} />}>
-            Submit Non-Binding Inquiry
-          </Button>
-        </div>
-      ) : (
-        <Card className="border-agri-green-200 shadow-md">
-          <CardHeader className="bg-agri-green-50/50 border-b border-agri-green-100">
-            <CardTitle>Submit Non-Binding Inquiry</CardTitle>
-            <CardDescription className="text-agri-earth-600 font-medium">
-              Non-binding market linkage coordination inquiry. Submitting an inquiry does not constitute a purchase, contract, reservation, payment, or collection agreement.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4 pt-6">
-            {formError && (
-              <div className="text-sm text-red-600 bg-red-50 p-3 rounded border border-red-200">{formError}</div>
-            )}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Requested Quantity *</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="any"
-                  className="w-full p-2 border border-gray-200 rounded-lg text-sm focus:ring-agri-green-500 focus:border-agri-green-500"
-                  value={inquiryQty}
-                  onChange={(e) => setInquiryQty(e.target.value ? Number(e.target.value) : '')}
-                  required
-                />
+      {canSubmitInquiry && !parentAggregationGroup && (
+        <>
+          {!isEligibleForInquiry ? (
+            <AlertBanner variant="info" title="Inquiries Currently Closed for This Listing">
+              {type === 'record'
+                ? recordEvaluation?.ineligibilityReasons[0] ||
+                  'This record does not currently meet buyer inquiry eligibility criteria.'
+                : groupCompatibility?.reasons[0] ||
+                  'This aggregated group is not currently eligible for buyer inquiries.'}
+            </AlertBanner>
+          ) : !showInquiryForm ? (
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white border border-[#E2EAE3] rounded-xl p-5">
+              <div className="flex items-start gap-2.5 text-xs text-[#64756A]">
+                <Info size={16} className="text-[#006B45] shrink-0 mt-0.5" />
+                <p>
+                  Submitting an inquiry does not reserve or deduct biomass quantities. It is a non-binding request for further information and coordination.
+                </p>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Intended Use (Optional)</label>
-                <input
-                  type="text"
-                  className="w-full p-2 border border-gray-200 rounded-lg text-sm focus:ring-agri-green-500 focus:border-agri-green-500"
-                  placeholder="e.g. Organic Fertilizer, Biomass Fuel, Biochar"
-                  value={inquiryUse}
-                  onChange={(e) => setInquiryUse(e.target.value)}
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Preferred Availability Period / Timeline Notes (Optional)
-                </label>
-                <input
-                  type="text"
-                  className="w-full p-2 border border-gray-200 rounded-lg text-sm focus:ring-agri-green-500 focus:border-agri-green-500"
-                  placeholder="e.g. Interested during Q4 2026 availability window"
-                  value={inquiryPeriod}
-                  onChange={(e) => setInquiryPeriod(e.target.value)}
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label className="block text-sm font-medium text-gray-700 mb-1">Additional Information / Notes</label>
-                <textarea
-                  className="w-full p-2 border border-gray-200 rounded-lg text-sm focus:ring-agri-green-500 focus:border-agri-green-500 h-20"
-                  placeholder="Specify feedstock requirements or questions for the Coordinator..."
-                  value={inquiryNotes}
-                  onChange={(e) => setInquiryNotes(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 leading-relaxed">
-              <strong>Important Notice:</strong> Submitting an inquiry records non-binding interest for Coordinator review. It does not reserve biomass stock, deduct reported quantities, schedule hauling, or create a commercial contract.
-            </div>
-
-            <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
-              <Button variant="outline" onClick={() => setShowInquiryForm(false)}>
-                Cancel
-              </Button>
-              <Button onClick={handleSubmitInquiry} icon={<Send size={16} />} isLoading={isSubmitting}>
+              <Button
+                onClick={() => setShowInquiryForm(true)}
+                icon={<Send size={15} />}
+                className="shrink-0"
+              >
                 Submit Inquiry
               </Button>
             </div>
-          </CardContent>
-        </Card>
+          ) : (
+            <Card className="border-[#C3DFC8]">
+              <CardHeader className="bg-[#EAF4EC]/50 border-b border-[#E2EAE3]">
+                <CardTitle className="text-base">Submit Non-Binding Inquiry</CardTitle>
+                <CardDescription>
+                  Request further information and coordination through the LGU Biomass Coordinator.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="pt-5">
+                <form onSubmit={handleSubmitInquiry} className="space-y-4">
+                  {formError && (
+                    <AlertBanner variant="error">{formError}</AlertBanner>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-[#1E3328] mb-1">
+                        Requested Quantity *
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="any"
+                        required
+                        className="w-full h-10 px-3 border border-[#E2EAE3] rounded-lg text-sm text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
+                        value={inquiryQty}
+                        onChange={(e) => setInquiryQty(e.target.value ? Number(e.target.value) : '')}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-[#1E3328] mb-1">
+                        Intended Use (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        className="w-full h-10 px-3 border border-[#E2EAE3] rounded-lg text-sm text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
+                        placeholder="e.g. Organic Fertilizer, Biomass Fuel, Biochar"
+                        value={inquiryUse}
+                        onChange={(e) => setInquiryUse(e.target.value)}
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-sm font-medium text-[#1E3328] mb-1">
+                        Preferred Availability Period / Timeline Notes (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        className="w-full h-10 px-3 border border-[#E2EAE3] rounded-lg text-sm text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45]"
+                        placeholder="e.g. Interested during Q4 2026 availability window"
+                        value={inquiryPeriod}
+                        onChange={(e) => setInquiryPeriod(e.target.value)}
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-sm font-medium text-[#1E3328] mb-1">
+                        Additional Information / Notes
+                      </label>
+                      <textarea
+                        className="w-full p-3 border border-[#E2EAE3] rounded-lg text-sm text-[#1E3328] focus:outline-none focus:ring-2 focus:ring-[#006B45] h-24"
+                        placeholder="Specify feedstock requirements or questions for the LGU Biomass Coordinator..."
+                        value={inquiryNotes}
+                        onChange={(e) => setInquiryNotes(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <AlertBanner variant="warning" title="Non-Binding Inquiry Notice">
+                    Submitting an inquiry does not reserve or deduct biomass quantities. It is a non-binding request for further information and coordination.
+                  </AlertBanner>
+
+                  <div className="flex justify-end gap-3 pt-4 border-t border-[#E2EAE3]">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setShowInquiryForm(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" icon={<Send size={15} />} isLoading={isSubmitting}>
+                      Submit Inquiry
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
+        </>
       )}
     </div>
   );

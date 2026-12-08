@@ -1,0 +1,2097 @@
+# AGRICYCLE — MODULAR SYSTEM IMPROVEMENT PROMPTS
+
+**Purpose:** Improve the existing AgriCycle web-based Biomass Information Management and Inquiry-Based Market Linkage System gradually, using the clean and organized layout of the supplied reference screenshots while preserving the actual functions, business rules, and requirements of the AgriCycle research paper.
+
+The revisions must improve the system's organization, usability, visual consistency, data reliability, and accessibility without changing its fundamental purpose.
+
+## HOW TO USE THESE PROMPTS
+
+1. Start with **Prompt 0** to establish the system-wide rules and technical safeguards.
+2. Apply **Prompt 1** to improve the shared layout, grouped sidebar, and design system.
+3. Apply **Prompt 3** to establish the correct login and profile experience.
+4. Improve the user interfaces separately using Prompts 2, 5, and 4.
+5. Improve the biomass record form and validation workflow using Prompts 6 and 7.
+6. Improve GIS, aggregation, inquiries, and reports using Prompts 8–11.
+7. Finish with Prompt 12 for the final testing and consistency audit.
+
+Do not execute all prompts simultaneously. Complete, inspect, and test each module before moving to the next.
+
+Each prompt must be treated as an incremental revision of the existing application, not an instruction to rebuild it.
+
+---
+
+# PROMPT 0 — MASTER INSTRUCTIONS AND SYSTEM-WIDE RULES
+
+You are improving the existing AgriCycle web-based Biomass Information Management and Inquiry-Based Market Linkage System.
+
+Do not rebuild the entire application from scratch.
+
+First inspect the existing codebase, components, routes, database structure, authentication, authorization, Supabase integration, and currently working functions.
+
+The goal is to improve the existing system's organization, usability, reliability, and consistency with the AgriCycle research paper.
+
+## A. APPROVED ACCESS STRUCTURE AND USER ROLES
+
+AgriCycle must have one public-facing access area and exactly two authenticated user roles.
+
+### 1. Public Visitor — No Login Required
+
+The Public Visitor is an unauthenticated visitor who can access a limited, read-only version of the AgriCycle system.
+
+The public-facing interface must provide an overview of approved biomass information.
+
+Public Visitors may access:
+
+- Public Biomass Information Dashboard.
+- Approved public biomass statistics.
+- Generalized GIS distribution map.
+- Publicly approved biomass records and summaries.
+- Publicly approved reports and charts.
+- About AgriCycle and relevant system information.
+
+Public Visitors must not be required to register or log in to view these approved public information areas.
+
+Public Visitors must not be allowed to:
+
+- Create or edit biomass records.
+- Register or modify biomass sources.
+- Validate or approve records.
+- Manage aggregation groups.
+- Submit Buyer inquiries.
+- Access private source information.
+- View internal Coordinator reports.
+- Access restricted coordinates or verification evidence.
+
+The Public Visitor is not an authenticated database role or a third login account. Public access must be implemented through appropriately restricted read-only access.
+
+### 2. LGU Biomass Coordinator — Login Required
+
+The LGU Biomass Coordinator is responsible for managing biomass information and coordinating its verification.
+
+The Coordinator may:
+
+- Manage assigned biomass sources.
+- Create and update biomass records.
+- Submit records for validation.
+- Review submitted records.
+- Validate, return, or reject records when authorized.
+- Manage information-based aggregation.
+- View and respond to Buyer inquiries.
+- Access operational GIS information.
+- Generate and monitor operational reports.
+- Manage permitted profile information.
+
+Validation authority must remain explicitly authorized and must not be inferred solely from the existence of a Coordinator account.
+
+### 3. Buyer — Login Required
+
+The Buyer is an authenticated user who searches for eligible biomass information and communicates interest through non-binding inquiries.
+
+The Buyer may:
+
+- Browse eligible biomass listings.
+- View permitted biomass source information.
+- Explore permitted GIS information.
+- Submit non-binding inquiries.
+- View and follow their own inquiries.
+- Manage permitted profile information.
+
+The Buyer must not be allowed to:
+
+- Create or edit biomass source records.
+- Validate biomass information.
+- Modify reported quantities.
+- Change availability status.
+- Manage aggregation groups.
+- Access another Buyer's inquiries.
+- View internal Coordinator information.
+
+### 4. Removed Roles
+
+The revised system must no longer have separate authenticated roles or login portals for:
+
+- Administrator.
+- LGU/Institutional Planning User.
+
+Do not create or retain separate dashboards for these removed roles.
+
+Do not introduce additional roles such as:
+
+- Cooperative Coordinator.
+- Cooperative Hub Coordinator.
+- Hub Manager.
+- Supplier Account.
+- Farmer Account.
+- Institutional Planning User.
+- Other administrative or operational roles not approved for this revision.
+
+Farmers, rice mills, agricultural processors, wood-based establishments, cooperatives, barangay representatives, and other contributors may provide information through assisted entry. They are information contributors or biomass sources, not automatically system users.
+
+Use the exact authenticated role names:
+
+- **LGU Biomass Coordinator**
+- **Buyer**
+
+### 5. Existing Account and Data Migration
+
+Before changing role definitions, inspect the existing Supabase authentication setup, user records, role assignments, database constraints, and Row Level Security policies.
+
+The Administrator and LGU/Institutional Planning User must no longer have active role-based access in the revised application.
+
+However:
+
+- Do not delete existing user accounts automatically.
+- Do not delete historical records created by these users.
+- Do not remove validation history or audit information.
+- Do not silently convert an Administrator or Planning User into a Coordinator or Buyer.
+- Do not transfer permissions without an explicitly defined and authorized migration process.
+
+Where old accounts exist, identify them and report whether they should be deactivated, archived, or handled through the existing account-management arrangement.
+
+The final active login interface must contain only the Coordinator and Buyer login options.
+
+---
+
+## B. RESPECT THE ACTUAL PURPOSE OF AGRICYCLE
+
+AgriCycle is a community-based biomass information management and inquiry-coordination platform.
+
+It organizes and presents information about:
+
+- Biomass sources.
+- Biomass types and forms.
+- Reported quantities.
+- Existing utilization.
+- Reported commitments.
+- Availability periods.
+- Geographic locations.
+- Source conditions and storage information.
+- Validation and verification status.
+
+It helps make biomass information easier to access, understand, monitor, and coordinate.
+
+AgriCycle does not physically collect, transport, store, process, or deliver biomass.
+
+Information-based aggregation means grouping compatible source records. It does not mean physically collecting biomass in a warehouse or central hub.
+
+A Buyer inquiry is non-binding. It does not:
+
+- Reserve or lock biomass quantities.
+- Deduct quantities from remaining reported quantities.
+- Create a purchase or sale.
+- Establish a contract.
+- Process payment.
+- Arrange delivery or collection.
+
+Do not add physical logistics, warehouse inventory, dispatch, fleet management, route optimization, payment processing, sales, revenue, or service-order functions.
+
+---
+
+## C. BIOMASS INFORMATION, QUANTITY, AND AVAILABILITY RULES
+
+Keep the following information distinct:
+
+1. Total Reported Quantity.
+2. Quantity Currently Used.
+3. Reserved / Committed Quantity.
+4. Remaining Reported Quantity.
+5. Available for Inquiry.
+
+These values must not be treated as interchangeable.
+
+### 1. Source-Reported Information
+
+The following are source-reported values:
+
+- Total Reported Quantity.
+- Quantity Currently Used.
+- Reserved / Committed Quantity.
+- Reporting Period.
+- Availability Period.
+- Material Condition.
+- Storage Information.
+
+Preserve the original reported values and units.
+
+Do not silently convert, overwrite, or reinterpret source-reported information.
+
+### 2. System-Calculated Information
+
+Remaining Reported Quantity may be calculated only when the values being compared have compatible:
+
+- Measurement units.
+- Reporting periods.
+- Quantity bases.
+- Relevant source reporting context.
+
+If the values are incompatible or incomplete, display an explanation such as:
+
+"Not Established — incompatible or insufficient quantity information."
+
+Do not perform incorrect arithmetic simply to produce a numerical result.
+
+### 3. Available for Inquiry
+
+Available for Inquiry is a system-determined eligibility result, not simply a subtraction formula.
+
+A record may only qualify when its relevant conditions are satisfied, including:
+
+- Validated information.
+- Current record information.
+- An applicable availability period.
+- Availability status.
+- Compatible and sufficiently supported quantity information, where a quantity is displayed.
+- No known restriction that makes it ineligible.
+- Appropriate source and location access information.
+
+Do not automatically treat unused biomass as available.
+
+A record with an unknown availability quantity must not be presented as having a known available quantity.
+
+### 4. Buyer Inquiries Do Not Affect Quantities
+
+A Buyer inquiry is not a reservation.
+
+Do not:
+
+- Deduct quantities when an inquiry is submitted.
+- Increase reserved quantities when an inquiry is submitted.
+- Lock biomass records.
+- Automatically mark a source unavailable.
+- Change an aggregation total because of an inquiry.
+
+If a source separately reports a new reservation or commitment, it must be recorded through the proper source-information update process.
+
+---
+
+## D. KEEP THREE STATUS CONCEPTS SEPARATE
+
+Every biomass record must distinguish:
+
+### 1. Validation Status
+
+Whether the submitted information has undergone the applicable review and verification process.
+
+Suggested values:
+
+- Pending Validation.
+- Under Review.
+- Validated.
+- Returned for Correction.
+- Rejected.
+
+### 2. Availability Status
+
+What the source reports about the material's availability.
+
+Suggested values:
+
+- Available.
+- Partly Available.
+- Unavailable.
+- Not Established.
+
+### 3. Record Currency
+
+Whether the information is still current for its relevant reporting or availability period.
+
+Suggested values:
+
+- Current.
+- Requires Update.
+- Stale.
+- Expired.
+
+A record can be Validated but Stale or Unavailable.
+
+A Validated status does not guarantee actual physical supply, material quality, legal clearance, ownership, price, or delivery.
+
+Do not combine these three status concepts into one status field.
+
+---
+
+## E. MANUAL VALIDATION AND REVALIDATION RULES
+
+Validation must be a separate, explicitly authorized action.
+
+Submitting a biomass record must not automatically mark it as Validated.
+
+The default workflow for a newly submitted record is:
+
+1. Draft.
+2. Pending Validation.
+3. Under Review.
+4. Validation Decision.
+
+The possible decisions are:
+
+- Validated.
+- Returned for Correction.
+- Rejected.
+
+Only an authorized LGU Biomass Coordinator may perform the applicable validation action.
+
+Validation must require:
+
+- Required information.
+- Confirmed verification responsibility.
+- Documented verification findings.
+- Appropriate supporting evidence or verification notes.
+- Verification method.
+- Verification date.
+- Validator attribution.
+
+Do not treat form completeness or successful submission as proof of verification.
+
+If the Coordinator is also the person who entered the information, the validation action must still be explicit and separately documented.
+
+### Revalidation
+
+Material changes to previously validated information must trigger the applicable revalidation process.
+
+Examples include:
+
+- Material quantity changes.
+- Current utilization changes.
+- Reserved or committed quantity changes.
+- Biomass type or form changes.
+- Material condition changes.
+- Availability period changes.
+- Relevant source or access details changes.
+- Expiration of the applicable currency period.
+
+Do not reset verification dates without an actual verification action.
+
+Preserve the previous validation history and record versions.
+
+---
+
+## F. PHILIPPINES-WIDE GEOGRAPHIC ORGANIZATION
+
+AgriCycle must support geographic organization across the Philippines.
+
+Use the hierarchy:
+
+**Region → Province → City/Municipality → Barangay**
+
+Support the wider Philippines in:
+
+- Source location registration.
+- Biomass record forms.
+- Geographic filters.
+- GIS mapping.
+- Public information.
+- Buyer listings.
+- Reports.
+
+The initial implementation and testing may focus on Mindanao.
+
+However, do not claim that all Philippine LGUs have operationally submitted information.
+
+Only display actual records and geographic data supported by the system.
+
+Do not fabricate:
+
+- Biomass sources.
+- Quantities.
+- Coordinates.
+- LGU coverage.
+- Barangay information.
+- Availability information.
+
+Areas without records must be represented honestly as having no recorded information.
+
+Use a reliable administrative geographic reference dataset. Do not invent barangay names or assume that barangay names are globally unique.
+
+---
+
+## G. SHARED ELIGIBILITY AND CALCULATION RULES
+
+Use centralized and reusable business logic for biomass eligibility, quantity calculations, and public visibility.
+
+The following modules must use consistent definitions:
+
+- Public Dashboard.
+- Public Biomass Information.
+- Public GIS.
+- Buyer Dashboard.
+- Buyer Biomass Listings.
+- Buyer GIS.
+- Coordinator Dashboard.
+- Biomass Validation.
+- Biomass Aggregation.
+- Reports.
+
+Establish shared logic or services for:
+
+- Validation eligibility.
+- Record currency.
+- Availability eligibility.
+- Remaining reported quantity.
+- Aggregation compatibility.
+- Public visibility.
+- Buyer listing eligibility.
+
+Do not create independent and conflicting calculations in individual pages.
+
+The same record must not be counted differently across modules unless the difference is intentional because of role-based visibility, selected filters, or reporting scope.
+
+Keep these concepts separate:
+
+- Public visibility.
+- Buyer listing eligibility.
+- Coordinator operational visibility.
+
+Public and Buyer views must apply their respective restrictions without changing the underlying record's actual status.
+
+Dashboard KPI cards, tables, maps, and reports must use the same applicable definitions.
+
+---
+
+## H. PRIVACY AND ROLE-BASED ACCESS
+
+Public and Buyer interfaces must not reveal:
+
+- Restricted source coordinates.
+- Private source contact information.
+- Personal contributor information.
+- Internal validation notes.
+- Confidential supporting documents.
+- Internal operational comments.
+- Other Buyers' inquiry details.
+
+The Coordinator may view operational information only within the Coordinator's authorized geographic and record scope.
+
+Enforce permissions through backend authorization and Supabase Row Level Security, not only by hiding buttons or navigation items.
+
+Public data must be restricted at the query or database-access level where appropriate.
+
+---
+
+## I. DATABASE INTEGRITY AND SAFE IMPLEMENTATION
+
+Before modifying the database, inspect:
+
+- Existing Supabase schema.
+- Tables and relationships.
+- Primary and foreign keys.
+- Constraints and indexes.
+- Triggers and functions.
+- Authentication configuration.
+- Row Level Security policies.
+- Existing migrations.
+- Historical validation and audit data.
+
+Follow these rules:
+
+1. Never reset the database to simplify implementation.
+2. Never delete existing production or test records without explicit approval.
+3. Never modify previously applied migrations.
+4. Use new incremental migrations for necessary database changes.
+5. Preserve existing primary keys and relationships.
+6. Preserve historical record and validation information.
+7. Do not replace real database operations with mock data or hardcoded sample values.
+8. Update RLS policies whenever access requirements change.
+9. Do not silently change existing user roles.
+10. Do not remove database structures until their dependencies have been identified.
+
+Before applying destructive or irreversible changes, explain the affected tables, risks, and migration strategy.
+
+If a requested feature cannot be implemented safely without changing existing data, report the limitation instead of silently modifying the database.
+
+---
+
+## J. USE THE SUPPLIED SCREENSHOTS AND DESIGN REFERENCES CORRECTLY
+
+The supplied reference screenshots are for visual inspiration only.
+
+Adopt:
+
+- Grouped sidebar navigation.
+- Clean white cards.
+- Consistent padding and spacing.
+- Clear section headings.
+- Profile access for authenticated users.
+- Step-by-step record entry.
+- Organized forms and readable tables.
+- Clear visual hierarchy.
+
+Do not copy unrelated roles, labels, sample numbers, or business functions from the screenshots.
+
+Do not use sample values from reference images as actual AgriCycle data.
+
+Preserve the official AgriCycle logo and brand identity.
+
+---
+
+## K. TECHNICAL IMPLEMENTATION RULES
+
+- Preserve the existing React and TypeScript architecture.
+- Reuse existing components where practical.
+- Preserve existing Supabase integration.
+- Do not replace real database values with hardcoded sample values.
+- Do not generate fake biomass records or fabricated statistics.
+- Avoid duplicating routes, forms, services, or data structures.
+- Use existing authentication and authorization logic where appropriate.
+- Enforce permissions on the backend.
+- Add responsive layouts for desktop, tablet, and mobile.
+- Use clear loading, empty, success, error, and confirmation states.
+- Preserve GitHub Pages deployment compatibility.
+- Do not claim a feature works unless it has actually been tested.
+
+For each prompt, work only on the specified module and its necessary dependencies.
+
+At the end of each prompt, provide:
+
+1. What was changed.
+2. Which pages and components were affected.
+3. Any database or permission changes.
+4. What was actually tested.
+5. What was not tested.
+6. Any unresolved issue.
+
+---
+
+# PROMPT 1 — SHARED LAYOUT, GROUPED SIDEBAR, AND DESIGN SYSTEM
+
+Improve the overall AgriCycle interface so it looks clean, organized, professional, and consistent across Public, Buyer, and LGU Biomass Coordinator areas.
+
+Use the supplied reference screenshot as inspiration for grouped navigation, generous spacing, profile placement, and simple card layouts.
+
+Do not copy unrelated functions or roles.
+
+## A. Overall Application Layout
+
+Use a consistent structure:
+
+- Left sidebar for authenticated navigation.
+- Top header for page title, account information, notifications if supported, and relevant page actions.
+- Main content area with consistent margins.
+- Cards and sections with consistent spacing.
+- Profile access through the sidebar or top-right profile menu.
+- A separate public header for unauthenticated visitors.
+
+The Public interface must not display an authenticated sidebar.
+
+## B. LGU Biomass Coordinator Sidebar
+
+Organize Coordinator navigation into:
+
+**OVERVIEW**
+- Dashboard.
+
+**BIOMASS INFORMATION**
+- Biomass Sources & Records.
+- Biomass Validation.
+- Biomass Aggregation.
+
+**SPATIAL INFORMATION**
+- GIS Map.
+
+**BUYER COORDINATION**
+- Buyer Inquiries.
+
+**REPORTS & MONITORING**
+- Reports & Monitoring.
+
+**ACCOUNT**
+- My Profile.
+
+Place Sign Out at the bottom, visually separated from normal navigation.
+
+Use clear group labels.
+
+Do not place every page in one continuous ungrouped menu.
+
+## C. Buyer Sidebar
+
+Use a simpler menu containing only:
+
+**OVERVIEW**
+- Dashboard.
+
+**BIOMASS DISCOVERY**
+- Biomass Listings.
+- GIS Map.
+
+**INQUIRIES**
+- My Inquiries.
+
+**ACCOUNT**
+- My Profile.
+
+Place Sign Out at the bottom.
+
+Do not show Coordinator functions such as source registration, validation, aggregation management, or internal reports.
+
+## D. Public Navigation
+
+The Public Dashboard must have its own public navigation:
+
+- Overview.
+- GIS Map.
+- Validated Records.
+- Public Reports.
+- About AgriCycle.
+- Sign In.
+
+The public navigation must not expose authenticated operational modules.
+
+The Sign In action should lead to the existing two-role login experience.
+
+## E. Padding and Spacing
+
+Use a consistent spacing system based on multiples of 8 pixels.
+
+Suggested values:
+
+| Element | Desktop | Mobile |
+|---|---:|---:|
+| Main content padding | 32 px | 16 px |
+| Card padding | 20–24 px | 16 px |
+| Card gap | 16–20 px | 12–16 px |
+| Section spacing | 24–32 px | 20–24 px |
+| Table cell padding | 12–16 px | 10–12 px |
+| Form field spacing | 16–20 px | 16 px |
+| Sidebar width | 230–250 px | Collapsible |
+
+Avoid overcrowding.
+
+Text and buttons must not touch card edges.
+
+Maintain consistent alignment between cards and sections.
+
+## F. Colors
+
+Maintain AgriCycle's green-centered visual identity and use the official uploaded AgriCycle color palette as the primary brand reference.
+
+Use a comfortable, low-glare interface suitable for users who frequently inspect records and tables.
+
+Suggested interface colors, subject to the official brand palette:
+
+- Primary green: #146B4A.
+- Light green: #EAF5EF.
+- Page background: #F7F9F7.
+- Card background: #FFFFFF.
+- Main text: #1F2933.
+- Secondary text: #647067.
+- Border: #E4E9E5.
+
+Use green for primary actions and active navigation.
+
+Avoid applying green to every status.
+
+Use consistent status colors:
+
+- Validated: green.
+- Pending Validation: amber.
+- Under Review: blue.
+- Returned: orange.
+- Rejected: red.
+- Stale or Expired: muted red.
+- Not Established: gray.
+
+Always display a text label with the status color. Do not rely on color alone.
+
+## G. Typography
+
+Use one consistent, readable font family throughout the system.
+
+Suggested sizes:
+
+- Main page title: 24–28 px.
+- Section heading: 18–20 px.
+- Card heading: 15–16 px.
+- Body text: 14–16 px.
+- Form labels: 14 px.
+- Table content: 13–14 px.
+- Helper text: 12–13 px.
+
+Make important quantities and headings more prominent than their supporting descriptions.
+
+## H. Reusable Components
+
+Create or standardize shared components for:
+
+- Sidebar groups.
+- Profile menu.
+- Public header.
+- Page headers.
+- KPI cards.
+- Status badges.
+- Search bars.
+- Filter panels.
+- Data tables.
+- Form fields.
+- Confirmation dialogs.
+- Empty states.
+- Loading indicators.
+- Alerts and notices.
+
+Apply the same visual rules across Public, Buyer, and Coordinator screens while preserving their different permissions and purposes.
+
+---
+
+# PROMPT 2 — PUBLIC DASHBOARD IMPROVEMENT
+
+Improve the Public Dashboard, which is the first page visitors see when opening AgriCycle.
+
+The purpose is to present approved biomass information in a clear and understandable manner without requiring visitors to log in.
+
+This is a limited, read-only public overview of the system, not a complete operational dashboard.
+
+## A. Homepage Organization
+
+Arrange the page in this order:
+
+1. Public header and navigation.
+2. Hero section explaining AgriCycle.
+3. Short About AgriCycle section.
+4. Approved public biomass statistics.
+5. Public Biomass Distribution Map.
+6. Approved public biomass information or summaries.
+7. Public reports and charts, if supported by approved data.
+8. Important Information notice.
+9. Footer.
+
+Avoid making the introduction excessively long.
+
+Visitors should be able to see meaningful public information without scrolling through too much text.
+
+## B. Hero Section
+
+Use the following heading:
+
+**Biomass Information for Better Resource Coordination**
+
+Suggested description:
+
+"Explore recorded biomass information, discover potential sources, and understand reported availability through an organized information platform."
+
+Include:
+
+- Explore Biomass Map.
+- View Biomass Information.
+- Sign In.
+
+Do not make it sound as though AgriCycle guarantees supply or directly sells biomass.
+
+## C. About AgriCycle
+
+Display a short About AgriCycle section.
+
+Use the following description:
+
+"AgriCycle is a community-based Biomass Information Management and Inquiry-Based Market Linkage System designed to organize and present information about biomass resources. It helps make information about biomass sources, reported quantities, existing uses, availability periods, and locations easier to access and understand.
+
+By bringing these details together in one platform, AgriCycle supports better information sharing and helps connect potential biomass suppliers with interested buyers and institutions."
+
+Keep the section concise and readable.
+
+## D. Public Statistics
+
+Show only statistics that can be correctly calculated from approved public records.
+
+Possible KPI cards:
+
+- Available for Inquiry.
+- Validated Biomass Sources.
+- Total Validated Reported Quantity.
+- Biomass Types Recorded.
+
+Each KPI must show:
+
+- Correct unit.
+- Relevant reporting period or date.
+- Meaning of the quantity.
+- Records included in the calculation.
+
+Do not include Pending Validation, Returned, Rejected, Stale, Unavailable, Expired, or otherwise ineligible records in current availability figures.
+
+Clearly distinguish total validated reported quantity from current available-for-inquiry quantity.
+
+If there are no qualifying records, display an honest zero or "No approved records available."
+
+Do not generate sample statistics.
+
+## E. Public GIS Map
+
+Retain the Philippines-wide geographic structure.
+
+Provide filters for:
+
+- Region.
+- Province.
+- City/Municipality.
+- Barangay.
+- Biomass Type, if applicable.
+
+The map may show records from other regions as additional LGUs provide information.
+
+Initially, highlight areas with actual recorded information, including the Mindanao coverage being tested.
+
+Do not display fabricated points for locations with no data.
+
+Protect source privacy:
+
+- Show approved generalized locations.
+- Do not expose precise private farm or establishment coordinates.
+- Do not show personal contact information.
+- Do not open restricted source records from public map markers.
+- Do not show internal validation notes.
+
+## F. Approved Public Information
+
+Provide a searchable and filterable public information table or directory.
+
+Possible fields:
+
+- Biomass Type.
+- Generalized Location.
+- Approved Reported Quantity or Summary Quantity.
+- Reporting Period.
+- Publicly Approved Availability Information.
+- Last Relevant Update.
+
+Do not expose details that have not been approved for public release.
+
+Use the same public eligibility rules as the Public Dashboard statistics and map.
+
+## G. Public Reports
+
+Display only reports and charts supported by approved public information.
+
+Do not expose internal Coordinator reports or private operational data.
+
+Clearly identify the reporting period and unit of measurement.
+
+## H. Public Disclaimer
+
+Display this notice:
+
+"Biomass quantities and availability information shown in AgriCycle are based on reported and recorded information. They do not guarantee actual physical supply, material quality, price, ownership, or delivery. Buyer inquiries are non-binding and do not constitute a purchase or reservation."
+
+Make this notice readable but not visually overwhelming.
+
+## I. Expected Result
+
+The Public Dashboard should feel like an organized public information portal, not an internal administrative dashboard.
+
+It must be read-only.
+
+It must not allow anonymous visitors to add records, validate information, edit sources, manage aggregation, or submit Buyer inquiries.
+
+The Sign In action must provide access to only the LGU Biomass Coordinator and Buyer login options.
+
+---
+
+# PROMPT 3 — LOGIN, USER PROFILES, AND ACCOUNT INTERFACE
+
+Improve the login experience and add a Profile page for the two authenticated AgriCycle roles.
+
+This is a supporting account feature, not a new user role or unrestricted account-administration module.
+
+## A. Login Structure
+
+The system must have exactly two authenticated login roles:
+
+1. LGU Biomass Coordinator.
+2. Buyer.
+
+The Public Visitor does not need an account or login.
+
+Remove the separate login portal and role selection for:
+
+- Administrator.
+- LGU/Institutional Planning User.
+
+The public website must remain accessible without logging in.
+
+The login page should clearly present the two available login options.
+
+Do not introduce registration or account approval functions unless they already exist and are explicitly required by the research paper.
+
+## B. Login Behavior
+
+Use the authenticated account's assigned role to determine which dashboard and permissions the user receives.
+
+After successful login:
+
+- LGU Biomass Coordinator goes to the Coordinator Dashboard.
+- Buyer goes to the Buyer Dashboard.
+
+Unauthenticated visitors should continue to access approved public information.
+
+Do not allow a user to select or change their role through the login interface.
+
+The assigned role must come from the authenticated account and backend authorization.
+
+## C. Profile Access
+
+Add profile access through:
+
+- A profile/avatar menu in the top-right header.
+- A My Profile entry in the grouped sidebar under Account.
+
+Use a clean profile card similar to the supplied reference screenshot.
+
+## D. Profile Information
+
+For both authenticated roles, display:
+
+- Profile photo or initials.
+- Full name.
+- Assigned role.
+- Account email or username.
+- Account status.
+- Relevant organization or office.
+- Last login, if already supported by the system.
+
+For the LGU Biomass Coordinator, also display:
+
+- Assigned LGU office.
+- Authorized geographic or record assignment, when available.
+
+For the Buyer, display:
+
+- Organization or institution.
+- Position.
+- Approved contact information, when available.
+
+## E. Editable Fields and Restrictions
+
+Allow the user to manage appropriate personal profile details, such as:
+
+- Profile photo.
+- Display name, subject to existing account rules.
+- Contact information, if supported.
+- Organization information, where permitted.
+
+The following must not be freely editable by the user:
+
+- Assigned system role.
+- Permissions.
+- Account status.
+- Authorized LGU or source assignment.
+- Validation authority.
+
+Users must not be able to grant themselves permissions or change their own roles.
+
+Users must not be able to approve their own accounts or modify another user's profile.
+
+Password management must follow the existing Supabase authentication implementation.
+
+Do not create an Administrator role simply to support profile management.
+
+Do not expose private profile or contact information on the Public Dashboard or to other Buyers.
+
+## F. Account Migration and Removed Roles
+
+Ensure that Administrator and LGU/Institutional Planning User no longer have active login options or access to role-specific dashboards.
+
+Preserve existing accounts, historical records, and audit history.
+
+Do not silently transfer old accounts to another role.
+
+If existing accounts require deactivation or archival, document the process and use a safe, approved approach.
+
+## G. Visual Design
+
+Use a simple profile page with:
+
+- Profile summary.
+- Personal information.
+- Organization or office information.
+- Account details.
+- Edit Profile button, if permitted.
+- Save Changes and Cancel buttons.
+
+Add a confirmation message after successful changes and clear error messages if the update fails.
+
+Do not build an unnecessarily complex social-media-style profile.
+
+---
+
+# PROMPT 4 — BUYER DASHBOARD AND BUYER MODULES
+
+Improve the Buyer interface to make discovering eligible biomass information and submitting inquiries easier.
+
+The Buyer must not have access to Coordinator-only operations.
+
+## A. Buyer Dashboard
+
+Organize the dashboard using:
+
+- Welcome header.
+- KPI cards.
+- Recent inquiry activity.
+- Quick access to Biomass Listings.
+- Quick access to the GIS Map.
+- Clear navigation to My Inquiries.
+
+Suggested KPI cards:
+
+1. Available Listings.
+2. Available Biomass Information.
+3. My Active Inquiries.
+
+Calculate these values using the Buyer's permitted records only.
+
+Use the same centralized eligibility rules as the Public Dashboard and Biomass Listings.
+
+Ensure KPI cards and listing tables use consistent eligibility rules and filters.
+
+Do not display incorrect zero values when eligible listings exist.
+
+## B. Biomass Listings
+
+Improve the listing page with a searchable table.
+
+Suggested columns:
+
+- Biomass Type.
+- Source Display Name or Permitted Source Label.
+- Generalized Location.
+- Available Quantity.
+- Unit.
+- Availability Period.
+- Last Verified.
+- Status.
+- Action.
+
+Add filters:
+
+- Biomass Type.
+- Region.
+- Province.
+- City/Municipality.
+- Barangay.
+- Availability Period.
+- Condition, if permitted.
+
+Only display eligible validated listings that are current and available for the stated period.
+
+Do not show internal validation notes, private contact information, or restricted source information.
+
+Do not show a quantity as available if its calculation basis is incompatible or insufficient.
+
+## C. Listing Details
+
+When the Buyer opens a listing, display permitted information needed to understand it:
+
+- Biomass type and form.
+- Available quantity and unit, if established.
+- Reporting basis or period.
+- Generalized location.
+- Availability period.
+- Condition and storage description, if approved.
+- Last verification date.
+- Availability and validation information appropriate for the Buyer.
+
+Do not imply that the quantity is guaranteed physical stock.
+
+Clearly distinguish reported information from calculated information.
+
+## D. Submit Inquiry
+
+Provide a clear Submit Inquiry action.
+
+The inquiry must be linked to the selected eligible source record or eligible Aggregated Availability Summary.
+
+Allow the Buyer to provide the required inquiry details based on the existing data model.
+
+Before submission, show this notice:
+
+"Submitting an inquiry does not reserve or deduct biomass quantities. It is a non-binding request for further information and coordination."
+
+Do not add payment, purchase, reservation, contracting, or delivery features.
+
+## E. My Inquiries
+
+Organize the page into:
+
+- Inquiry list.
+- Inquiry details.
+- Inquiry status.
+- Communication or response history, if supported.
+
+Buyers may view and follow their own inquiries only.
+
+They must not view, edit, or manage other Buyers' inquiries.
+
+Changing an inquiry status must not change biomass quantities or availability.
+
+---
+
+# PROMPT 5 — LGU BIOMASS COORDINATOR DASHBOARD
+
+Improve the LGU Biomass Coordinator workspace. This is the main operational interface of AgriCycle.
+
+Use a clean grouped sidebar and dashboard layout.
+
+Avoid making it look like a physical biomass hub or warehouse management system.
+
+## A. Dashboard Header
+
+Display:
+
+- Biomass Information Overview.
+- LGU Biomass Coordinator role label.
+- Assigned geographic or record scope.
+- Add New Biomass Record action.
+- Relevant notification indicator, if supported.
+
+## B. KPI Cards
+
+Use clear labels and descriptions.
+
+Recommended cards:
+
+1. Available for Inquiry.
+2. Total Validated Reported Quantity.
+3. Pending Validation.
+4. Buyer Inquiries.
+
+You may include a Stale Records or Requires Revalidation count if supported.
+
+Each KPI must have:
+
+- Correct quantity or count.
+- Unit, when applicable.
+- Reporting period or As of date.
+- Clear description of included records.
+
+Do not combine incompatible quantities.
+
+Do not treat total validated reported quantity as available quantity.
+
+## C. Biomass Availability Summary
+
+Use a clean visual summary to distinguish:
+
+- Total Reported Quantity.
+- Quantity Currently Used.
+- Reserved / Committed Quantity.
+- Remaining Reported Quantity.
+- Available for Inquiry.
+
+Do not assume that Remaining Reported Quantity equals Available for Inquiry.
+
+Show the calculation basis when appropriate.
+
+Include only quantities with compatible units, periods, and reporting bases.
+
+Show Not Established when the available information is insufficient.
+
+## D. Dashboard Sections
+
+Organize remaining content into:
+
+- Recent Biomass Records.
+- Pending Validation.
+- Records Requiring Updates or Revalidation.
+- Biomass Distribution by Location.
+- Recorded Biomass Sources.
+- Recent Buyer Inquiries.
+- Active Aggregated Availability Summaries.
+
+Each section should have a clear View All link leading to the correct module.
+
+Do not show fabricated statistics or unsupported source rankings.
+
+## E. Coordinator Permissions
+
+The Coordinator can manage assigned source records, assisted entry, permitted validation, aggregation, Buyer inquiries, and operational reports.
+
+Validation must require confirmed responsibility and documented verification.
+
+The account role alone must not imply unrestricted validation authority.
+
+Do not expose Administrator functions or functions belonging to removed roles.
+
+---
+
+# PROMPT 6 — ADD BIOMASS RECORD: FOUR-STEP GUIDED FORM
+
+Redesign the Add New Biomass Record page into a clean, organized four-step guided workflow inspired by the second reference screenshot.
+
+Do not place all form fields into one long page.
+
+The form should show a progress indicator at the top and display one clearly organized step at a time.
+
+Use consistent card padding, section headings, helper text, field labels, and button placement.
+
+## STEP 1 — SOURCE INFORMATION
+
+Allow the Coordinator to choose between:
+
+- Choose Existing Source.
+- Register New Source.
+
+### Existing Source
+
+- Search and select the registered source.
+- Display the permitted source name and type.
+- Display its complete saved location.
+- Show source details relevant to the Coordinator.
+- Do not require re-entering information already stored unless it needs correction.
+
+### New Source
+
+Collect the required details:
+
+- Source name.
+- Source type.
+- Region.
+- Province.
+- City/Municipality.
+- Barangay.
+- Address or location details.
+- Source representative, if available.
+- Access and location notes.
+
+Use the Philippines-wide administrative geographic hierarchy.
+
+Location dropdowns must be dependent:
+
+- Selecting a Region filters Provinces.
+- Selecting a Province filters Cities/Municipalities.
+- Selecting a City/Municipality filters Barangays.
+
+Changing a parent selection must reset dependent child selections.
+
+Do not assume that barangay names are unique without their parent geographic identifiers.
+
+### Identity Separation
+
+Separate the following identities:
+
+- Biomass Source.
+- Information Contributor.
+- Encoder.
+
+A contributor is not automatically a system user.
+
+Do not expose private contact details in public listings.
+
+## STEP 2 — BIOMASS INFORMATION
+
+Collect:
+
+- Biomass Category.
+- Biomass Form or Type.
+- Total Reported Quantity.
+- Unit of Measurement.
+- Reporting Basis.
+- Reference Period.
+- Condition.
+- Storage Arrangement.
+- Condition Notes, where applicable.
+
+Use dropdowns or controlled reference values for categories and measurement units.
+
+Allow useful helper text under confusing fields.
+
+Preserve the original reported quantity and unit.
+
+Do not silently convert or overwrite reported values.
+
+## STEP 3 — UTILIZATION AND AVAILABILITY
+
+Collect:
+
+- Quantity Currently Used.
+- Description of Current Use.
+- Reserved / Committed Quantity.
+- Remaining Reported Quantity.
+- Availability Status or Source-Reported Availability.
+- Availability Start Date.
+- Availability End Date.
+- Availability Notes, where applicable.
+
+### Quantity Calculation Rules
+
+Calculate Remaining Reported Quantity only when the inputs are numerically compatible and have the same applicable quantity basis and reporting period.
+
+When inputs are incompatible or incomplete:
+
+- Do not calculate an assumed result.
+- Show Not Established.
+- Explain why the result cannot be calculated.
+
+Do not treat a Buyer inquiry as a reservation.
+
+Clearly distinguish:
+
+- Source-reported remaining quantity.
+- System-calculated remaining reported quantity.
+- System-determined Available for Inquiry.
+
+Do not automatically set Available for Inquiry merely because the source reports unused biomass.
+
+## STEP 4 — REVIEW AND SUBMIT
+
+Show a readable summary of all information entered in Steps 1–3.
+
+Include:
+
+- Source details.
+- Biomass information.
+- Reported quantities.
+- Current use.
+- Reserved or committed quantity.
+- Remaining reported quantity, if established.
+- Availability period.
+- Contributor and encoder attribution.
+- Supporting information or evidence, if available.
+
+Allow the Coordinator to go back to previous steps and correct entries.
+
+### Submission and Validation
+
+Before submission, show this reminder:
+
+"Submitted information must undergo the applicable review and validation process before it can appear as an eligible Buyer listing or contribute to validated availability summaries."
+
+When a new record is submitted:
+
+- Set its validation status to Pending Validation.
+- Record submission date and encoder attribution.
+- Preserve the submitted information.
+- Make the record available in the appropriate validation queue.
+- Do not automatically mark the record as Validated.
+
+Validation must be a separate, explicitly authorized action supported by documented verification findings.
+
+Do not treat successful form submission, field completeness, or automated form validation as proof of biomass information verification.
+
+### Form Usability Requirements
+
+- Use clear progress steps.
+- Highlight the active step.
+- Indicate completed steps.
+- Mark required fields.
+- Provide field-specific validation messages.
+- Preserve entered data when moving between steps.
+- Prevent accidental loss of form information.
+- Disable final submission when required information is missing.
+- Use clear Back, Continue, Cancel, and Submit buttons.
+- Show a final confirmation after successful submission.
+
+Keep the layout spacious and readable on desktop and mobile.
+
+---
+
+# PROMPT 7 — BIOMASS VALIDATION AND REVALIDATION MODULE
+
+Improve the Coordinator's validation interface to make it easy to review submitted biomass information and document verification.
+
+Validation must be performed manually by an authorized LGU Biomass Coordinator.
+
+Do not implement automatic validation.
+
+## A. Validation Queue
+
+Provide filters for:
+
+- Pending Validation.
+- Under Review.
+- Validated.
+- Returned for Correction.
+- Rejected.
+- Stale or Requires Revalidation.
+
+Display a searchable record table with:
+
+- Record ID.
+- Biomass Type.
+- Source.
+- Location.
+- Reported Quantity.
+- Submission Date.
+- Validation Status.
+- Availability Status.
+- Record Currency.
+- Action.
+
+## B. Validation Detail Page
+
+Separate the information into:
+
+### 1. Submitted Information
+
+- Source information.
+- Biomass details.
+- Reported quantities.
+- Current use.
+- Reserved quantity.
+- Availability period.
+- Condition and storage.
+
+### 2. Validation Information
+
+- Validator Name.
+- Office or Organization.
+- Confirmed Source or Category Responsibility.
+- Validation Method.
+- Supporting Evidence.
+- Verification Date.
+- Decision.
+- Validation Notes.
+
+Clearly identify whether verification was based on:
+
+- Source declaration review.
+- Document review.
+- Completed field inspection.
+- Other defined verification method.
+
+Do not label a source declaration as a field inspection.
+
+Do not claim that an inspection occurred unless it was actually documented.
+
+## C. Validation Actions
+
+Provide appropriate actions:
+
+- Mark Under Review.
+- Return for Correction.
+- Reject Record.
+- Validate Record.
+
+Use confirmation dialogs for important actions.
+
+Do not allow validation when required authority, evidence, or information is missing.
+
+Validation must be an explicit user action.
+
+A record must not become Validated merely because:
+
+- The form is complete.
+- The Coordinator submitted it.
+- An automated process checked its fields.
+- The record was included in an aggregation.
+
+## D. Separate Statuses
+
+Show these independently.
+
+**Validation Status**
+
+- Pending Validation.
+- Under Review.
+- Validated.
+- Returned for Correction.
+- Rejected.
+
+**Availability Status**
+
+- Available.
+- Partly Available.
+- Unavailable.
+- Not Established.
+
+**Record Currency**
+
+- Current.
+- Requires Update.
+- Stale.
+- Expired.
+
+A record may be Validated but no longer Current.
+
+Do not assume that validation automatically means current availability.
+
+## E. Revalidation
+
+Flag records for review when:
+
+- Quantity changes materially.
+- Current use changes materially.
+- Reserved quantity changes.
+- Condition changes.
+- Availability period changes.
+- Relevant source or access details change.
+- The defined currency threshold has passed.
+
+A material change must trigger the applicable revalidation workflow.
+
+Updating a record must not automatically reset its verification date.
+
+Preserve record history and audit information.
+
+If the existing system supports record versioning, reuse it.
+
+---
+
+# PROMPT 8 — GIS AND BIOMASS MAP MODULE
+
+Improve the GIS experience while retaining the Philippines-wide geographic structure.
+
+The map must support future information from other LGUs while accurately displaying only information actually recorded.
+
+## A. Geographic Hierarchy
+
+Support:
+
+- Philippines.
+- Region.
+- Province.
+- City/Municipality.
+- Barangay.
+
+Provide cascading filters so selecting a region limits the relevant provinces, cities, and barangays.
+
+The map should allow users to explore the whole Philippines, with current recorded-data coverage highlighted.
+
+Mindanao may remain the initial focus of implementation and testing.
+
+## B. Role-Based Map Information
+
+### Public Visitor
+
+Display:
+
+- Approved generalized biomass distribution.
+- Approved summaries.
+- Publicly permitted records.
+
+Do not show:
+
+- Private coordinates.
+- Restricted source details.
+- Internal validation notes.
+- Personal contact information.
+
+### Buyer
+
+Display:
+
+- Permitted locations for eligible listings.
+- Generalized source locations.
+- Filters relevant to potential inquiries.
+
+Do not show internal validation notes or precise restricted coordinates.
+
+### LGU Biomass Coordinator
+
+Display:
+
+- Detailed source locations for assigned records, when authorized.
+- Relevant source information.
+- Validation and availability statuses.
+- Record dates.
+- Operational filters.
+
+Respect the Coordinator's assigned geographic and record permissions.
+
+## C. Map Features
+
+Include:
+
+- Biomass Type filter.
+- Geographic filters.
+- Validation or eligibility status filter where appropriate.
+- Availability period filter.
+- Map legend.
+- Reset filters.
+- Zoom controls.
+- Marker details appropriate to the user's role.
+
+Every marker must correspond to an actual record.
+
+Clicking a permitted marker should show relevant details, such as:
+
+- Biomass Type.
+- Reported Quantity.
+- Reporting Period.
+- Status.
+- Last Verification Date.
+
+Identify whether locations are:
+
+- Exact source coordinates.
+- Generalized locations.
+- Approximate points.
+
+Do not present barangay centroids or generalized coordinates as exact biomass source locations.
+
+Do not fabricate coordinates.
+
+## D. Map Status Rules
+
+Do not show ineligible records as currently available.
+
+The operational Coordinator map may retain records needing review, with appropriate status labels.
+
+Public and Buyer views must follow their more restrictive access and listing rules.
+
+Do not implement route optimization, GPS tracking, or spatial prediction.
+
+---
+
+# PROMPT 9 — BIOMASS AGGREGATION MODULE
+
+Improve the existing Biomass Aggregation page.
+
+The system must group compatible information records, not manage a physical collection hub.
+
+## A. Aggregation Overview
+
+Display cards containing:
+
+- Aggregation ID.
+- Aggregation Name.
+- Biomass Type and Form.
+- Number of Member Records.
+- Consolidated Quantity.
+- Unit.
+- Reporting Period.
+- Group Status.
+- Last Updated.
+
+Make it easy for the Coordinator to open group details and view member records.
+
+## B. Separate Mandatory Compatibility from Descriptive Information
+
+Before adding records to a group, evaluate two categories of information.
+
+### 1. Mandatory Quantity Compatibility Conditions
+
+Records may contribute to a consolidated quantity only when their information is compatible.
+
+Check:
+
+- Same biomass type or explicitly compatible biomass forms.
+- Compatible measurement units.
+- Compatible quantity basis.
+- Compatible reference or reporting periods.
+- No duplicate or overlapping reported quantities.
+- Eligible validation status.
+- Eligible record currency.
+- Sufficient information to establish the quantities being combined.
+
+Do not combine quantities when their units, periods, or reporting bases are incompatible.
+
+Do not assume that records become compatible simply because they belong to the same biomass category or are geographically close.
+
+### 2. Descriptive Source Information
+
+Retain and display:
+
+- Source location.
+- Storage arrangement.
+- Material condition.
+- Source type.
+- Access information.
+- Other relevant source details.
+
+These details must remain visible in aggregation information.
+
+They do not automatically prevent quantity aggregation unless they affect the actual compatibility or eligibility of the information.
+
+## C. Aggregation Details
+
+Show:
+
+- Group information.
+- Member source records.
+- Each member's reported quantity and unit.
+- Reporting basis.
+- Reporting period.
+- Validation status.
+- Availability status.
+- Record currency.
+- Last verification and update dates.
+- Consolidated total.
+- Reason for excluding a record, where relevant.
+
+Maintain traceability between every consolidated figure and its contributing source records.
+
+Prevent duplicate counting of the same reported biomass.
+
+## D. Group Monitoring
+
+Provide suitable group statuses such as:
+
+- Active.
+- Needs Review.
+- Inactive.
+
+If a member record becomes stale, unavailable, ineligible, or materially changes, flag the group and reassess its consolidated quantity.
+
+Do not continue presenting an outdated aggregate as currently available.
+
+Maintain a clear distinction between:
+
+- Historical consolidated reported quantity.
+- Current eligible consolidated availability.
+
+An information-based aggregate must never be represented as physically pooled biomass or warehouse stock.
+
+## E. Buyer Visibility
+
+Only eligible groups may be presented as Buyer listings.
+
+A Buyer may inquire about an eligible group without the system creating physical collection, reservation, or delivery arrangements.
+
+Buyer inquiries must never change the aggregation quantity.
+
+---
+
+# PROMPT 10 — BUYER INQUIRY MANAGEMENT
+
+Improve the inquiry workflow between the Buyer and the LGU Biomass Coordinator.
+
+## A. Buyer Side
+
+Allow the Buyer to:
+
+- Submit an inquiry about an eligible source record or eligible aggregation summary.
+- Review the submitted inquiry.
+- View its current status.
+- View permitted responses.
+- Follow their own inquiry history.
+
+## B. Coordinator Side
+
+Allow the Coordinator to:
+
+- View assigned inquiries.
+- Open the related listing or aggregation summary.
+- Review inquiry details.
+- Record a response.
+- Update the inquiry's communication status.
+- Preserve inquiry history.
+
+## C. Inquiry Details
+
+Each inquiry must remain linked to:
+
+- Inquiry ID.
+- Buyer account.
+- Related source or aggregation record.
+- Submission date.
+- Inquiry message or required details.
+- Response information.
+- Current inquiry status.
+
+Use clear statuses that describe communication and coordination, not a commercial transaction.
+
+## D. Inquiry Restrictions
+
+An inquiry must not:
+
+- Deduct remaining reported quantity.
+- Increase reserved quantity.
+- Automatically make a record unavailable.
+- Guarantee that the source will supply biomass.
+- Create a sale.
+- Create a contract.
+- Process payment.
+- Arrange delivery.
+
+If a source separately reports a new reservation or commitment, that information must be recorded through the proper source update process.
+
+Keep the non-binding inquiry notice visible.
+
+## E. Access Restrictions
+
+Buyers must only access their own inquiries.
+
+Coordinators may access inquiries within their authorized operational scope.
+
+Public Visitors must not submit or access private inquiries.
+
+Enforce these rules through backend authorization and RLS policies.
+
+---
+
+# PROMPT 11 — REPORTS AND MONITORING MODULE
+
+Improve the Coordinator's Reports & Monitoring area.
+
+The purpose is to summarize recorded information and help the Coordinator monitor the quality, status, and currency of biomass records.
+
+## A. Report Categories
+
+Organize reports into:
+
+- Biomass Availability Summary.
+- Biomass Volume by Category.
+- Geographic Distribution.
+- Validation Status Distribution.
+- Record Freshness and Revalidation.
+- Aggregation Summaries.
+- Buyer Inquiry Status.
+
+Only include reports supported by the system's actual data and functions.
+
+## B. Report Filters
+
+Support appropriate filters:
+
+- Region.
+- Province.
+- City/Municipality.
+- Barangay.
+- Biomass Type.
+- Validation Status.
+- Availability Status.
+- Record Currency.
+- Reporting Period.
+
+## C. Report Metadata
+
+Every generated report should identify:
+
+- Report title.
+- Generation date.
+- Applied filters.
+- Reporting period.
+- Quantity unit.
+- Quantity basis.
+- Included record statuses.
+- Relevant data limitations.
+
+Do not combine different reporting bases or periods into a misleading total.
+
+Clearly distinguish historical quantities from current reported availability.
+
+## D. Freshness and Revalidation Queue
+
+Provide a monitoring list that identifies:
+
+- Record ID.
+- Biomass Type.
+- Source.
+- Last Updated.
+- Last Verified.
+- Availability Period.
+- Current Status.
+- Required Action.
+
+Flag records that need follow-up, update, or revalidation.
+
+## E. Export
+
+Allow authorized report export using existing supported file formats.
+
+Exported reports must use the same filters and inclusion rules shown on screen.
+
+Do not include private information in reports approved for public release.
+
+## F. Public Reporting
+
+The Public Dashboard may display a restricted selection of approved reports and summary charts.
+
+Public reports must use public visibility rules and must not expose internal Coordinator information.
+
+Do not simply reuse an unrestricted Coordinator report for the public interface.
+
+---
+
+# PROMPT 12 — FINAL UI, RESPONSIVENESS, AND FUNCTIONAL CONSISTENCY AUDIT
+
+After all individual modules have been improved, perform a final review of the complete AgriCycle application.
+
+Do not introduce new features during this audit unless they are required to correct an identified issue and are approved.
+
+## A. Visual Consistency
+
+Check:
+
+- Consistent header and navigation.
+- Correct role names.
+- Grouped sidebars.
+- Consistent padding and margins.
+- Consistent card sizes and headings.
+- Readable font sizes.
+- Consistent green palette.
+- Proper status colors.
+- Consistent buttons and form fields.
+- Organized tables and filters.
+- Correct empty, loading, error, and confirmation states.
+- Correct AgriCycle branding and logos.
+
+## B. Access Structure and Role Consistency
+
+Verify that:
+
+### Public Visitor
+
+- Can access the Public Dashboard without logging in.
+- Can view only approved public information.
+- Cannot create or edit records.
+- Cannot validate records.
+- Cannot manage aggregation.
+- Cannot submit or access private inquiries.
+- Cannot view restricted source information.
+
+### LGU Biomass Coordinator
+
+- Can log in through the Coordinator login option.
+- Can access assigned operational modules.
+- Can manage assigned source records.
+- Can submit records for validation.
+- Can perform authorized manual validation.
+- Can manage eligible aggregation information.
+- Can view and respond to assigned Buyer inquiries.
+- Cannot perform unrestricted account administration.
+
+### Buyer
+
+- Can log in through the Buyer login option.
+- Can view eligible listings.
+- Can access permitted GIS information.
+- Can submit non-binding inquiries.
+- Can view only their own inquiries.
+- Cannot edit or validate source records.
+- Cannot modify reported quantities or availability.
+
+### Removed Roles
+
+- No Administrator login portal.
+- No LGU/Institutional Planning User login portal.
+- No separate dashboards for these removed roles.
+- No active role-based access for removed roles.
+
+Preserve historical records and account-related audit information.
+
+## C. Functional Consistency Tests
+
+Test the following scenarios:
+
+1. Pending Validation records do not appear as eligible Buyer listings.
+2. Stale or expired records do not contribute to current availability figures.
+3. Validated but unavailable records are not presented as available.
+4. Incompatible quantity values are not incorrectly subtracted or combined.
+5. Buyer inquiries do not reserve or deduct biomass quantities.
+6. Incompatible source records cannot be grouped without satisfying compatibility requirements.
+7. A material record change triggers the applicable revalidation process.
+8. Public information does not reveal restricted coordinates or private source details.
+9. Dashboard KPI cards agree with their corresponding tables and filters.
+10. Maps and reports show only real records within the selected geographic and access scope.
+11. Submitting a new record does not automatically validate it.
+12. Only authorized Coordinators can perform validation actions.
+13. Buyers cannot access other Buyers' inquiries.
+14. Public Visitors cannot access private Coordinator or Buyer information.
+15. Aggregated quantities remain traceable to their source records.
+16. Changing an inquiry status does not change biomass availability or quantities.
+17. Existing historical records remain accessible according to their permissions after the role changes.
+
+## D. Responsive and Accessibility Checks
+
+Test Public, Buyer, and Coordinator interfaces on:
+
+- Desktop.
+- Tablet.
+- Mobile.
+
+Check:
+
+- Navigation behavior.
+- Form field usability.
+- Table readability.
+- Map usability.
+- Text contrast.
+- Keyboard navigation where applicable.
+- Visible field labels and error messages.
+- Clear buttons and interaction feedback.
+- Responsive sidebar behavior.
+- Logo sizing and alignment.
+
+## E. Research-Paper Alignment
+
+Compare the implemented system against the AgriCycle research paper's:
+
+- Public and authenticated access requirements.
+- Two authenticated roles.
+- Biomass record information requirements.
+- Validation and revalidation rules.
+- Information-based aggregation.
+- GIS-based source mapping.
+- Non-binding Buyer inquiry.
+- Reports and audit logging.
+- Functional Suitability and Usability evaluation requirements.
+
+Do not claim a feature is implemented or tested merely because it appears in a design or screenshot.
+
+Report what is actually working.
+
+## F. Technical and Database Audit
+
+Inspect:
+
+- Frontend routes.
+- Authentication.
+- Role-based access.
+- Supabase queries.
+- Row Level Security policies.
+- Database relationships.
+- Validation history.
+- Audit logging.
+- Shared calculation functions.
+- Asset references.
+- Build configuration.
+
+Run the available project checks, including:
+
+- npm run lint.
+- npm run build.
+- Existing automated tests, if available.
+
+Do not modify previously applied migrations.
+
+Use incremental migrations for any necessary database changes.
+
+Do not claim production deployment or successful live testing unless it was actually performed.
+
+## G. Final Implementation Report
+
+Provide a summary table:
+
+| Module | Implemented | Tested | Remaining Issues |
+|---|---|---|---|
+| Public Dashboard | | | |
+| Login and Profile | | | |
+| Buyer Dashboard | | | |
+| Coordinator Dashboard | | | |
+| Biomass Record Form | | | |
+| Validation | | | |
+| GIS Map | | | |
+| Aggregation | | | |
+| Buyer Inquiries | | | |
+| Reports | | | |
+| Role and Permission Controls | | | |
+| Database and RLS | | | |
+
+Finish with the remaining issues arranged by priority.
+
+Clearly distinguish:
+
+- Implemented.
+- Tested and Passed.
+- Tested and Failed.
+- Not Tested.
+- Not Verified.
+
+**FINAL INSTRUCTION:**
+
+Preserve AgriCycle's purpose as a community-based biomass information management and inquiry-coordination system.
+
+The final application must have:
+
+1. A limited, read-only Public Visitor interface that does not require login.
+2. An authenticated LGU Biomass Coordinator workspace.
+3. An authenticated Buyer workspace.
+
+There must be only two login roles: LGU Biomass Coordinator and Buyer.
+
+The Administrator and LGU/Institutional Planning User roles must no longer have active login portals or dashboards.
+
+Maintain data integrity, manual validation, information-based aggregation, accurate GIS information, non-binding Buyer inquiries, privacy, and appropriate role-based access.
+
+The final interface should be clean, organized, accessible, easy to understand, and consistent with the AgriCycle research paper.
+
+Avoid adding unrelated commercial or physical biomass operations.

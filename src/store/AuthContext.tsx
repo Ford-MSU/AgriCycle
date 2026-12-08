@@ -1,29 +1,124 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User, Role } from '../types';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
-import { fetchUserProfileFromSupabase } from '../services/agriCycleService';
+import {
+  fetchUserProfileFromSupabase,
+  ProfileUpdateInput,
+  recordUserLoginInSupabase,
+  updateOwnProfileInSupabase,
+} from '../services/agriCycleService';
 import { getAuthRedirectUrl } from '../utils/authRedirect';
+import { isActiveRole, isRetiredRole } from '../utils/rbac';
+
+const RETIRED_ROLE_NOTICE =
+  'This portal has been retired. AgriCycle now supports LGU Biomass Coordinator and Buyer accounts only. Your historical account and records remain preserved—please contact the system maintainer for formal account archival or migration.';
 
 interface AuthContextType {
   user: User | null;
   login: (
     email: string,
     password: string,
-    expectedRole?: Role,
-    requireExactRole?: boolean
-  ) => Promise<void>;
-  register: (name: string, email: string, password: string, role?: Role) => Promise<{ requiresEmailConfirmation: boolean }>;
+    expectedRole?: Role
+  ) => Promise<User>;
+  register: (
+    name: string,
+    email: string,
+    password: string,
+    role?: Role
+  ) => Promise<{ requiresEmailConfirmation: boolean }>;
   resendConfirmationEmail: (email: string) => Promise<{ success: boolean; message: string }>;
+  updateProfile: (updates: ProfileUpdateInput) => Promise<User>;
+  updatePassword: (newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
   isLoading: boolean;
   isSupabaseAuth: boolean;
+  authNotice: string | null;
+  clearAuthNotice: () => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const FALLBACK_DEMO_USERS: Record<string, User> = {
+  'coordinator@test.com': {
+    id: 'user-coord',
+    name: 'Nitronford Beatingo',
+    email: 'coordinator@test.com',
+    role: Role.COORDINATOR,
+    organizationId: 'org-1',
+    isActive: true,
+    contactPhone: '+63 917 555 0101',
+    positionTitle: 'LGU Biomass Coordinator',
+    lguOffice: 'Butuan City LGU Biomass Office',
+    assignedScope: 'Caraga Region / Agusan del Norte / Butuan City',
+    validationAuthority: true,
+  },
+  'nitronford.beatingo@g.msuiit.edu.ph': {
+    id: 'user-coord',
+    name: 'Nitronford Beatingo',
+    email: 'nitronford.beatingo@g.msuiit.edu.ph',
+    role: Role.COORDINATOR,
+    organizationId: 'org-1',
+    isActive: true,
+    contactPhone: '+63 917 555 0101',
+    positionTitle: 'LGU Biomass Coordinator',
+    lguOffice: 'Butuan City LGU Biomass Office',
+    assignedScope: 'Caraga Region / Agusan del Norte / Butuan City',
+    validationAuthority: true,
+  },
+  'maria.clara@butuan.gov.ph': {
+    id: 'user-coord-2',
+    name: 'Maria Clara',
+    email: 'maria.clara@butuan.gov.ph',
+    role: Role.COORDINATOR,
+    organizationId: 'org-1',
+    isActive: true,
+    contactPhone: '+63 917 555 0102',
+    positionTitle: 'Field Biomass Coordinator',
+    lguOffice: 'Butuan City Agriculture Office',
+    assignedScope: 'Caraga Region / Agusan del Norte / Butuan City',
+    validationAuthority: true,
+  },
+  'buyer@test.com': {
+    id: 'user-buyer',
+    name: 'Carlos Santos',
+    email: 'buyer@test.com',
+    role: Role.BUYER,
+    isActive: true,
+    contactPhone: '+63 918 555 0201',
+    organizationName: 'BioPower Caraga Corp.',
+    positionTitle: 'Feedstock Procurement Lead',
+    validationAuthority: false,
+  },
+  'buyer@biopower.ph': {
+    id: 'user-buyer',
+    name: 'Carlos Santos',
+    email: 'buyer@biopower.ph',
+    role: Role.BUYER,
+    isActive: true,
+    contactPhone: '+63 918 555 0201',
+    organizationName: 'BioPower Caraga Corp.',
+    positionTitle: 'Feedstock Procurement Lead',
+    validationAuthority: false,
+  },
+  'roberto@greenfuel.ph': {
+    id: 'user-buyer-2',
+    name: 'Roberto Tan',
+    email: 'roberto@greenfuel.ph',
+    role: Role.BUYER,
+    isActive: true,
+    contactPhone: '+63 918 555 0202',
+    organizationName: 'GreenFuel Industrial Ventures',
+    positionTitle: 'Supply Sourcing Officer',
+    validationAuthority: false,
+  },
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  const clearAuthNotice = () => setAuthNotice(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -42,9 +137,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (session?.user) {
             try {
               const profile = await fetchUserProfileFromSupabase(session.user.id, session.user.email);
-              if (profile && profile.isActive === false) {
+              if (profile && (profile.isActive === false || isRetiredRole(profile.role) || !isActiveRole(profile.role))) {
                 await supabase.auth.signOut();
-                if (isMounted) setUser(null);
+                if (isMounted) {
+                  setUser(null);
+                  if (isRetiredRole(profile.role)) {
+                    setAuthNotice(RETIRED_ROLE_NOTICE);
+                  }
+                }
                 return;
               }
               if (isMounted) {
@@ -55,6 +155,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     email: session.user.email || '',
                     role: Role.BUYER,
                     isActive: true,
+                    validationAuthority: false,
                   }
                 );
               }
@@ -87,9 +188,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
           try {
             const profile = await fetchUserProfileFromSupabase(session.user.id, session.user.email);
-            if (profile && profile.isActive === false) {
+            if (profile && (profile.isActive === false || isRetiredRole(profile.role) || !isActiveRole(profile.role))) {
               await supabase.auth.signOut();
-              if (isMounted) setUser(null);
+              if (isMounted) {
+                setUser(null);
+                if (isRetiredRole(profile.role)) {
+                  setAuthNotice(RETIRED_ROLE_NOTICE);
+                }
+              }
               return;
             }
             if (isMounted && profile) {
@@ -111,7 +217,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const storedUser = localStorage.getItem('agricycle_user');
       if (storedUser) {
         try {
-          setUser(JSON.parse(storedUser));
+          const parsed = JSON.parse(storedUser) as User;
+          if (parsed && isActiveRole(parsed.role) && parsed.isActive !== false) {
+            setUser(parsed);
+          } else {
+            localStorage.removeItem('agricycle_user');
+          }
         } catch (e) {
           console.error('Failed to parse user from local storage', e);
         }
@@ -126,10 +237,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (
     email: string,
     password: string,
-    expectedRole?: Role,
-    requireExactRole: boolean = false
-  ) => {
+    expectedRole?: Role
+  ): Promise<User> => {
     setIsLoading(true);
+    setAuthNotice(null);
     try {
       if (isSupabaseConfigured && supabase) {
         const { data, error } = await supabase.auth.signInWithPassword({
@@ -146,62 +257,131 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           throw new Error('Authenticated user profile could not be loaded from database.');
         }
 
-        if (profile.isActive === false) {
+        if (isRetiredRole(profile.role)) {
           await supabase.auth.signOut();
-          throw new Error('Your account has been deactivated by an Administrator.');
+          throw new Error(RETIRED_ROLE_NOTICE);
         }
 
-        if (requireExactRole && expectedRole && profile.role !== expectedRole) {
+        if (!isActiveRole(profile.role)) {
           await supabase.auth.signOut();
+          throw new Error('Access denied: Your account role is not authorized for this portal.');
+        }
+
+        if (profile.isActive === false) {
+          await supabase.auth.signOut();
+          throw new Error('Your account has been deactivated. Please contact the LGU system maintainer.');
+        }
+
+        // If user clicked a specific portal tab on the login screen, ensure account matches
+        // while strictly honoring the backend-assigned role (never client override).
+        if (expectedRole && isActiveRole(expectedRole) && profile.role !== expectedRole) {
+          await supabase.auth.signOut();
+          const actualPortal =
+            profile.role === Role.COORDINATOR ? 'LGU Biomass Coordinator' : 'Buyer';
           throw new Error(
-            'Access denied: Your account does not have Administrator privileges for this portal.'
+            `This account belongs to the ${actualPortal} portal. Please sign in using the ${actualPortal} option.`
           );
         }
 
-        // Authoritative role comes strictly from PostgreSQL profiles table, never client selection
-        setUser(profile);
-        return;
+        const loginTs = await recordUserLoginInSupabase();
+        const authenticatedProfile: User = loginTs
+          ? { ...profile, lastLoginAt: loginTs }
+          : profile;
+
+        setUser(authenticatedProfile);
+        return authenticatedProfile;
       }
 
-      // Fallback local demo login only when Supabase env vars are not configured
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      // Fallback local demo mode only when Supabase env vars are not configured
+      await new Promise((resolve) => setTimeout(resolve, 350));
 
       if (password !== 'password') {
         throw new Error('Invalid credentials');
       }
 
       const lowerEmail = email.trim().toLowerCase();
-      let inferredRole: Role | undefined;
-      if (lowerEmail.startsWith('admin')) inferredRole = Role.ADMINISTRATOR;
-      else if (lowerEmail.startsWith('coordinator')) inferredRole = Role.COORDINATOR;
-      else if (lowerEmail.startsWith('buyer')) inferredRole = Role.BUYER;
-      else if (lowerEmail.startsWith('lgu')) inferredRole = Role.LGU;
 
-      if (requireExactRole && expectedRole === Role.ADMINISTRATOR && inferredRole !== Role.ADMINISTRATOR) {
-        throw new Error(
-          'Access denied: Valid Administrator credentials are required for this portal.'
-        );
+      // Explicitly block retired legacy Administrator and LGU Planning credentials
+      if (
+        lowerEmail.startsWith('admin') ||
+        lowerEmail === 'arvin.jimenez@g.msuiit.edu.ph' ||
+        lowerEmail.startsWith('lgu')
+      ) {
+        throw new Error(RETIRED_ROLE_NOTICE);
       }
 
-      const role = requireExactRole && expectedRole ? expectedRole : inferredRole || expectedRole || Role.COORDINATOR;
+      const matchedDemo = FALLBACK_DEMO_USERS[lowerEmail];
+      let resolvedUser: User;
 
-      const defaultIdByRole: Record<Role, string> = {
-        [Role.ADMINISTRATOR]: 'user-admin',
-        [Role.COORDINATOR]: 'user-coord',
-        [Role.LGU]: 'user-lgu',
-        [Role.BUYER]: 'user-buyer',
-      };
+      if (matchedDemo) {
+        if (expectedRole && isActiveRole(expectedRole) && matchedDemo.role !== expectedRole) {
+          const actualPortal =
+            matchedDemo.role === Role.COORDINATOR ? 'LGU Biomass Coordinator' : 'Buyer';
+          throw new Error(
+            `This account belongs to the ${actualPortal} portal. Please sign in using the ${actualPortal} option.`
+          );
+        }
+        resolvedUser = {
+          ...matchedDemo,
+          lastLoginAt: new Date().toISOString(),
+        };
+      } else {
+        let inferredRole: Role | undefined;
+        if (lowerEmail.startsWith('coordinator')) inferredRole = Role.COORDINATOR;
+        else if (lowerEmail.startsWith('buyer')) inferredRole = Role.BUYER;
 
-      const fallbackUser: User = {
-        id: defaultIdByRole[role] || 'usr_' + Math.random().toString(36).substring(2, 9),
-        name: email.split('@')[0],
-        email,
-        role,
-        isActive: true,
-      };
+        if (!inferredRole) {
+          throw new Error(
+            'Demo mode: Use an existing Coordinator or Buyer account (e.g., coordinator@test.com or buyer@test.com).'
+          );
+        }
 
-      setUser(fallbackUser);
-      localStorage.setItem('agricycle_user', JSON.stringify(fallbackUser));
+        if (expectedRole && isActiveRole(expectedRole) && inferredRole !== expectedRole) {
+          const actualPortal =
+            inferredRole === Role.COORDINATOR ? 'LGU Biomass Coordinator' : 'Buyer';
+          throw new Error(
+            `This account belongs to the ${actualPortal} portal. Please sign in using the ${actualPortal} option.`
+          );
+        }
+
+        resolvedUser = {
+          id: inferredRole === Role.COORDINATOR ? 'user-coord' : 'user-buyer',
+          name: email.split('@')[0],
+          email: email.trim(),
+          role: inferredRole,
+          isActive: true,
+          validationAuthority: inferredRole === Role.COORDINATOR,
+          lguOffice:
+            inferredRole === Role.COORDINATOR ? 'Butuan City LGU Biomass Office' : undefined,
+          assignedScope:
+            inferredRole === Role.COORDINATOR
+              ? 'Caraga Region / Agusan del Norte / Butuan City'
+              : undefined,
+          lastLoginAt: new Date().toISOString(),
+        };
+      }
+
+      // Restore any local profile edits saved for this demo user
+      try {
+        const savedEdits = localStorage.getItem(`agricycle_profile_${resolvedUser.id}`);
+        if (savedEdits) {
+          const parsedEdits = JSON.parse(savedEdits);
+          resolvedUser = {
+            ...resolvedUser,
+            name: parsedEdits.name || resolvedUser.name,
+            contactPhone: parsedEdits.contactPhone ?? resolvedUser.contactPhone,
+            organizationName: parsedEdits.organizationName ?? resolvedUser.organizationName,
+            positionTitle: parsedEdits.positionTitle ?? resolvedUser.positionTitle,
+            avatarUrl: parsedEdits.avatarUrl ?? resolvedUser.avatarUrl,
+          };
+        }
+      } catch {
+        // ignore storage errors
+      }
+
+      setUser(resolvedUser);
+      localStorage.setItem('agricycle_user', JSON.stringify(resolvedUser));
+      return resolvedUser;
     } finally {
       setIsLoading(false);
     }
@@ -256,6 +436,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         email: email.trim(),
         role: enforcedRole,
         isActive: true,
+        validationAuthority: false,
+        lastLoginAt: new Date().toISOString(),
       };
       setUser(fallbackUser);
       localStorage.setItem('agricycle_user', JSON.stringify(fallbackUser));
@@ -305,6 +487,72 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
+  const updateProfile = async (updates: ProfileUpdateInput): Promise<User> => {
+    if (!user) {
+      throw new Error('You must be signed in to update your profile.');
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      const updated = await updateOwnProfileInSupabase(user.id, updates);
+      setUser(updated);
+      return updated;
+    }
+
+    // Local fallback update — strictly modifies permitted personal/buyer-org fields only
+    const updatedUser: User = {
+      ...user,
+      name: updates.name !== undefined && updates.name.trim() ? updates.name.trim() : user.name,
+      contactPhone:
+        updates.contactPhone !== undefined ? updates.contactPhone.trim() || undefined : user.contactPhone,
+      organizationName:
+        user.role === Role.BUYER && updates.organizationName !== undefined
+          ? updates.organizationName.trim() || undefined
+          : user.organizationName,
+      positionTitle:
+        updates.positionTitle !== undefined ? updates.positionTitle.trim() || undefined : user.positionTitle,
+      avatarUrl:
+        updates.avatarUrl !== undefined ? updates.avatarUrl || undefined : user.avatarUrl,
+    };
+
+    try {
+      localStorage.setItem(
+        `agricycle_profile_${updatedUser.id}`,
+        JSON.stringify({
+          name: updatedUser.name,
+          contactPhone: updatedUser.contactPhone,
+          organizationName: updatedUser.organizationName,
+          positionTitle: updatedUser.positionTitle,
+          avatarUrl: updatedUser.avatarUrl,
+        })
+      );
+      localStorage.setItem('agricycle_user', JSON.stringify(updatedUser));
+    } catch {
+      // ignore storage errors
+    }
+
+    setUser(updatedUser);
+    return updatedUser;
+  };
+
+  const updatePassword = async (newPassword: string): Promise<void> => {
+    if (!user) {
+      throw new Error('You must be signed in to update your password.');
+    }
+    if (!newPassword || newPassword.length < 8) {
+      throw new Error('New password must be at least 8 characters long.');
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        throw new Error(error.message || 'Failed to update password.');
+      }
+      return;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  };
+
   const logout = async () => {
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut();
@@ -320,9 +568,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         register,
         resendConfirmationEmail,
+        updateProfile,
+        updatePassword,
         logout,
         isLoading,
         isSupabaseAuth: isSupabaseConfigured,
+        authNotice,
+        clearAuthNotice,
       }}
     >
       {children}
